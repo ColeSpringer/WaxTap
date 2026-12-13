@@ -119,11 +119,34 @@ func (r *Runner) Engine() *waxflow.Engine { return r.engine }
 func OutputFormats() []string { return waxflow.OutputFormats() }
 
 // LossyFormat reports whether the named engine output format is lossy, and
-// whether the engine knows the name at all. It is the engine's own
-// classification, re-exported so the hand-maintained losslessness tables (the
-// CLI's isLosslessFormat, the facade's lossySource) can be pinned to it in
-// tests instead of drifting apart by hand.
-func LossyFormat(name string) (lossy, known bool) { return waxflow.LossyFormat(name) }
+// whether the engine encodes it at all. It is the engine's own
+// classification, read from its output table, so the hand-maintained
+// losslessness tables (the CLI's isLosslessFormat, the facade's lossySource)
+// can be pinned to it in tests instead of drifting apart by hand.
+func LossyFormat(name string) (lossy, known bool) {
+	o, ok := outputInfo(name)
+	return o.Lossy, ok
+}
+
+// FormatTakesBitRate reports whether the named engine output format takes a
+// bit rate, and whether the engine encodes it at all: the engine's knob
+// table, which refuses a Bitrate on any other row, so the hand-maintained
+// bit-rate tables (TakesBitRate, the CLI's bitrateEffect) are pinned to it in
+// tests.
+func FormatTakesBitRate(name string) (takes, known bool) {
+	o, ok := outputInfo(name)
+	return o.Knobs&waxflow.KnobBitrate != 0, ok
+}
+
+// outputInfo is the engine's output table row named name.
+func outputInfo(name string) (waxflow.OutputInfo, bool) {
+	for _, o := range waxflow.Outputs() {
+		if o.Name == name {
+			return o, true
+		}
+	}
+	return waxflow.OutputInfo{}, false
+}
 
 // acquire takes a concurrency slot, or returns the context's error. A dead
 // context never gets a slot: select picks at random among ready cases, so a

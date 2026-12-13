@@ -286,35 +286,37 @@ func copyOptions(track container.Track, output string) (opts waxflow.TranscodeOp
 // request for a codec the source is already in is delivered as a copy, and
 // when the engine would decline that copy the encoder the request named is
 // what delivers it; an explicit copy is not asked here, since its refusal is
-// the answer the caller wants (Transcode).
-func (r *Runner) CopyPlans(ctx context.Context, input, output string) (bool, error) {
+// the answer the caller wants (Transcode). why names what in the stream's
+// shape declined it, as a clause, when WaxTap can name it.
+func (r *Runner) CopyPlans(ctx context.Context, input, output string) (ok bool, why string, err error) {
 	src, closeSrc, err := openSource(input)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	defer closeSrc()
 	if err := r.acquire(ctx); err != nil {
-		return false, err
+		return false, "", err
 	}
 	defer r.release()
 	_, info, err := format.OpenDemuxer(src, hintFor(input), nil)
 	if err != nil {
-		return false, classifyInputError(err, input)
+		return false, "", classifyInputError(err, input)
 	}
 	track := info.Default()
 	opts, ok := copyOptions(track, output)
 	if !ok {
-		return false, nil
+		return false, "", nil
 	}
 	plan, err := r.engine.PlanRemux(track, opts)
 	if err != nil {
-		return false, classifyEngineError(err, input, output)
+		return false, "", classifyEngineError(err, input, output)
 	}
 	if plan == nil {
 		r.log.DebugContext(ctx, "the engine declines a packet copy of this stream into this container",
 			"codec", codecName(track.Codec), "container", opts.Container)
+		return false, copyDeclineCause(track, opts.Container), nil
 	}
-	return plan != nil, nil
+	return true, "", nil
 }
 
 // copyDeclined explains a packet copy the engine's plan declined, for a caller
@@ -323,7 +325,7 @@ func (r *Runner) CopyPlans(ctx context.Context, input, output string) (bool, err
 // explained, in the terms of the one shape WaxTap can name.
 func copyDeclined(track container.Track, containerName string) error {
 	name := codecName(track.Codec)
-	if track.Codec == codec.Vorbis && track.Delay > 0 && containerName != "mka" && containerName != "webm" {
+	if vorbisTrimIntoOgg(track, containerName) {
 		// Vorbis I A.2: the stream starts before time zero, and a decoder
 		// drops that much from the front. Ogg states it only as the granule
 		// its first page starts at, which WaxFlow's Ogg writer does not write,
@@ -336,7 +338,32 @@ func copyDeclined(track container.Track, containerName string) error {
 	if containerName != "" {
 		into = containerName
 	}
+	if track.Chained > 0 {
+		return fmt.Errorf("%w: cannot copy this %s stream unchanged: %s; pass --format to re-encode", waxerr.ErrIncompatibleSpec, name, chainedCause)
+	}
 	return fmt.Errorf("%w: cannot copy this %s stream into %s unchanged; pass --format to re-encode", waxerr.ErrIncompatibleSpec, name, into)
+}
+
+// chainedCause is why no copy takes a chained stream, as a clause.
+const chainedCause = "it is a chained stream (a radio recording's links, each with its own headers), which no copy carries"
+
+// vorbisTrimIntoOgg reports a Vorbis stream that starts before time zero
+// bound for a container other than Matroska, which cannot state that trim.
+func vorbisTrimIntoOgg(track container.Track, containerName string) bool {
+	return track.Codec == codec.Vorbis && track.Delay > 0 && containerName != "mka" && containerName != "webm"
+}
+
+// copyDeclineCause names, as a clause, what in track's own shape keeps a
+// packet copy of it out of containerName, or "" when it is nothing WaxTap can
+// name (the engine's decline carries no reason).
+func copyDeclineCause(track container.Track, containerName string) string {
+	switch {
+	case track.Chained > 0:
+		return chainedCause
+	case vorbisTrimIntoOgg(track, containerName):
+		return fmt.Sprintf("it starts before time zero (a %d-sample front trim), which a copy into Ogg cannot state", track.Delay)
+	}
+	return ""
 }
 
 // remuxDeclined reports that a codec cannot be packet-copied. PCM gets its own

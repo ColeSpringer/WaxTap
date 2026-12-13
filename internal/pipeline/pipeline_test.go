@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"math"
@@ -1493,9 +1494,11 @@ func TestNormalizeIntoAForeignContainerPromotesAndSaysSo(t *testing.T) {
 // fallback: once the source is staged and probed, a container that carries
 // its codec keeps it, and only one that cannot takes the encoder the caller
 // passed. A codec the caller named keeps a source already in it the same
-// way. A knob or a gain that needs an encode gets that encoder, so an Opus
-// source into .ogg normalizes by its header gain rather than becoming
-// Vorbis, and a decode the request named is never a copy.
+// way. A kept source already in the container the output names is that
+// output: nothing is written, and the caller delivers the input as it is. A
+// knob or a gain that needs an encode gets that encoder, so an Opus source
+// into .ogg normalizes by its header gain rather than becoming Vorbis, and a
+// decode the request named is never a copy.
 func TestRunContainerChosenKeepsACarriedSource(t *testing.T) {
 	dir := t.TempDir()
 	src := synthSine(t, dir, "src.opus", 2, "opus")
@@ -1511,7 +1514,7 @@ func TestRunContainerChosenKeepsACarriedSource(t *testing.T) {
 		cutMode    media.Mode
 	}{
 		{"mka keeps opus", "out.mka", Spec{Codec: media.CodecOpus, Keep: KeepContainer}, false, media.CodecCopy, false, 0},
-		{"ogg keeps opus", "out.ogg", Spec{Codec: media.CodecVorbis, Keep: KeepContainer}, false, media.CodecCopy, false, 0},
+		{"ogg keeps opus as it is", "out.ogg", Spec{Codec: media.CodecVorbis, Keep: KeepContainer}, false, media.CodecCopy, false, 0},
 		{"m4a cannot carry opus", "out.m4a", Spec{Codec: media.CodecAAC, Keep: KeepContainer}, true, media.CodecAAC, false, 0},
 		{"a bitrate the codec takes needs an encode", "out.mka", Spec{Codec: media.CodecOpus, Bitrate: 96000, Keep: KeepContainer}, true, media.CodecOpus, false, 0},
 		{"a bit depth the codec ignores keeps the copy", "out.mka", Spec{Codec: media.CodecOpus, BitDepth: 16, Keep: KeepContainer}, false, media.CodecCopy, false, 0},
@@ -1525,7 +1528,7 @@ func TestRunContainerChosenKeepsACarriedSource(t *testing.T) {
 		// already in it is the copy an encode would have been, minus the
 		// generation. Without the keep the zero value encodes, as ever.
 		{"kept opus stays a copy", "out.mka", Spec{Codec: media.CodecOpus, Keep: KeepCodec}, false, media.CodecCopy, false, 0},
-		{"kept opus into its own container", "out.opus", Spec{Codec: media.CodecOpus, Keep: KeepCodec}, false, media.CodecCopy, false, 0},
+		{"kept opus in its own container is the output", "out.opus", Spec{Codec: media.CodecOpus, Keep: KeepCodec}, false, media.CodecCopy, false, 0},
 		{"kept aac on an opus source encodes", "out.m4a", Spec{Codec: media.CodecAAC, Keep: KeepCodec}, true, media.CodecAAC, false, 0},
 		{"a bitrate on a kept opus encodes", "out.opus", Spec{Codec: media.CodecOpus, Keep: KeepCodec, Bitrate: 96000}, true, media.CodecOpus, false, 0},
 		{"a bit depth on a kept opus is inert", "out.opus", Spec{Codec: media.CodecOpus, Keep: KeepCodec, BitDepth: 16}, false, media.CodecCopy, false, 0},
@@ -1541,6 +1544,18 @@ func TestRunContainerChosenKeepsACarriedSource(t *testing.T) {
 			res, err := Run(context.Background(), r, src, out, tc.spec, nil)
 			if err != nil {
 				t.Fatal(err)
+			}
+			// The source is an .opus, so a plain keep into another Ogg name
+			// writes nothing; a kept write into any other container does.
+			asIs := !tc.transcoded && !tc.cut && media.SameContainer("opus", strings.TrimPrefix(filepath.Ext(tc.out), "."))
+			if asIs {
+				if res.OutputPath != "" || res.Transcoded {
+					t.Errorf("path=%q transcoded=%v, want nothing written: the input is the output", res.OutputPath, res.Transcoded)
+				}
+				return
+			}
+			if res.OutputPath == "" {
+				t.Fatalf("nothing written, want %s", tc.out)
 			}
 			if res.Transcoded != tc.transcoded || res.OutputCodec != tc.codec || res.Cut != tc.cut {
 				t.Errorf("transcoded=%v codec=%v cut=%v, want %v %v %v", res.Transcoded, res.OutputCodec, res.Cut, tc.transcoded, tc.codec, tc.cut)
@@ -1569,7 +1584,8 @@ func TestRunContainerChosenKeepsACarriedSource(t *testing.T) {
 
 	// The same for a named codec the source already has: cap rides the head,
 	// limit reshapes samples and so takes the encoder, and a measure-only run
-	// writes the copy where the zero value writes nothing at all.
+	// writes the copy into another container where the zero value writes
+	// nothing at all; into the source's own, the input is the output.
 	res, err = Run(context.Background(), r, src, filepath.Join(dir, "gain.opus"),
 		Spec{Codec: media.CodecOpus, Keep: KeepCodec, Loudness: &Loudness{Apply: true, Target: -18}}, nil)
 	if err != nil {
@@ -1586,13 +1602,21 @@ func TestRunContainerChosenKeepsACarriedSource(t *testing.T) {
 	if !res.Transcoded || res.OutputCodec != media.CodecOpus {
 		t.Errorf("a kept named opus under limit: transcoded=%v codec=%v, want the encode", res.Transcoded, res.OutputCodec)
 	}
-	res, err = Run(context.Background(), r, src, filepath.Join(dir, "measured.opus"),
+	res, err = Run(context.Background(), r, src, filepath.Join(dir, "measured.mka"),
 		Spec{Codec: media.CodecOpus, Keep: KeepCodec, Loudness: &Loudness{Apply: false}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.OutputPath == "" || res.Transcoded || !res.LoudnessMeasured {
 		t.Errorf("a measure-only kept opus: path=%q transcoded=%v measured=%v, want the copy written and measured", res.OutputPath, res.Transcoded, res.LoudnessMeasured)
+	}
+	res, err = Run(context.Background(), r, src, filepath.Join(dir, "measured.opus"),
+		Spec{Codec: media.CodecOpus, Keep: KeepCodec, Loudness: &Loudness{Apply: false}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.OutputPath != "" || res.Transcoded || !res.LoudnessMeasured {
+		t.Errorf("a measure-only kept opus in its own container: path=%q transcoded=%v measured=%v, want it measured and nothing written", res.OutputPath, res.Transcoded, res.LoudnessMeasured)
 	}
 }
 
@@ -1716,13 +1740,21 @@ func TestRunContainerChosenNeverRefusesWhatItCannotKeep(t *testing.T) {
 		t.Errorf("transcoded=%v codec=%v, want the format the caller passed", res.Transcoded, res.OutputCodec)
 	}
 
-	// A named codec is kept on the same terms. PCM still takes its bit-exact
-	// encode, since its packets belong to their container; an extensionless
-	// output is a copy, the match being of codecs and the muxer coming from
-	// the codec rather than from the name.
-	res, err = Run(context.Background(), r, wav, filepath.Join(dir, "pcm2.wav"), Spec{Codec: media.CodecWAV, Keep: KeepCodec}, nil)
+	// A named codec is kept on the same terms. A WAV into a .wav is the
+	// output already and is handed over as it is; into another container
+	// PCM takes its bit-exact encode, since its packets belong to their
+	// container; an extensionless output is a copy, the match being of
+	// codecs and the muxer coming from the codec rather than from the name.
+	res, err = Run(context.Background(), r, wav, filepath.Join(dir, "same.wav"), Spec{Codec: media.CodecWAV, Keep: KeepCodec}, nil)
 	if err != nil {
-		t.Fatalf("a named wav on PCM: %v", err)
+		t.Fatalf("a named wav on a WAV: %v", err)
+	}
+	if !res.Unchanged || res.OutputPath != "" || res.Transcoded {
+		t.Errorf("unchanged=%v path=%q transcoded=%v, want the WAV handed over as it is", res.Unchanged, res.OutputPath, res.Transcoded)
+	}
+	res, err = Run(context.Background(), r, wav, filepath.Join(dir, "pcm2.mka"), Spec{Codec: media.CodecWAV, Keep: KeepCodec}, nil)
+	if err != nil {
+		t.Fatalf("a named wav on PCM into .mka: %v", err)
 	}
 	if !res.Transcoded || res.OutputCodec != media.CodecWAV {
 		t.Errorf("transcoded=%v codec=%v, want the bit-exact wav encode", res.Transcoded, res.OutputCodec)
@@ -1767,5 +1799,66 @@ func TestRunCopyCutReportsTheLandedKeeps(t *testing.T) {
 		if strings.Contains(w, "ended at") {
 			t.Errorf("SourceWarnings = %v, want no short-decode note for a snapped copy cut", res.SourceWarnings)
 		}
+	}
+}
+
+// A kept input is handed over as it is only where it already is the output,
+// by what its probe says rather than its name, and only where nothing a copy
+// would drop can hide in it. An MP4 is always written flat: YouTube's is
+// fragmented DASH, which players and taggers refuse. WebM bytes under an
+// .opus name (an older keep-source download's) go into the Ogg the name
+// asks for. Matroska is handed over only from a delivery, which holds the
+// selected audio alone; a local WebM may carry video WaxFlow never sees.
+func TestRunHandsOverAKeptInputOnlyWhereItIsTheOutput(t *testing.T) {
+	dir := t.TempDir()
+	r := newTestRunner(t)
+	ctx := context.Background()
+	write := func(name string, b []byte) string {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	run := func(in, out string, c media.Codec, delivery bool) Result {
+		t.Helper()
+		res, err := Run(ctx, r, in, filepath.Join(dir, out), Spec{Codec: c, Keep: KeepCodec, InputAudioOnly: delivery}, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", out, err)
+		}
+		return res
+	}
+
+	prog, err := os.ReadFile(synthSine(t, dir, "prog.m4a", 1, "aac"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	frag, err := mediatest.FragmentAAC(prog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := run(write("dash.m4a", frag), "flat.m4a", media.CodecAAC, true)
+	if res.Unchanged || res.OutputPath == "" {
+		t.Fatalf("unchanged=%v path=%q, want the fragmented MP4 written flat", res.Unchanged, res.OutputPath)
+	}
+	if got, _ := os.ReadFile(res.OutputPath); bytes.Contains(got, []byte("moof")) {
+		t.Error("the output is still fragmented")
+	}
+
+	res = run(write("mis.opus", mediatest.FFmpegOpusWebM()), "fixed.opus", media.CodecOpus, false)
+	if res.Unchanged || res.OutputPath == "" {
+		t.Fatalf("unchanged=%v path=%q, want WebM bytes under .opus written into Ogg", res.Unchanged, res.OutputPath)
+	}
+	if p, err := r.Probe(ctx, res.OutputPath); err != nil || p.Format.Container != "ogg" {
+		t.Errorf("output container = %v (%v), want ogg", p.Format.Container, err)
+	}
+
+	webm := write("local.webm", mediatest.FFmpegOpusWebM())
+	if res = run(webm, "local-out.webm", media.CodecOpus, false); res.Unchanged || res.OutputPath == "" {
+		t.Errorf("a local WebM: unchanged=%v path=%q, want it copied", res.Unchanged, res.OutputPath)
+	}
+	if res = run(webm, "delivered.webm", media.CodecOpus, true); !res.Unchanged || res.OutputPath != "" || res.OutputProbe == nil {
+		t.Errorf("a delivered WebM: unchanged=%v path=%q probe=%v, want it handed over as it is", res.Unchanged, res.OutputPath, res.OutputProbe != nil)
 	}
 }

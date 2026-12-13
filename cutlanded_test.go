@@ -109,6 +109,65 @@ func TestProcessCopyCutRemapsChaptersOntoTheLandedTimeline(t *testing.T) {
 	}
 }
 
+// A copy cut of an AAC file lands its joins on the 1024-sample frame grid,
+// which no 100 ns step divides, so a carried chapter that sat on a whole
+// second reaches the shifted timeline a few nanoseconds off any step MP4
+// stores. The remap keeps it on the millisecond it was stated in: the carry
+// is whole, and nothing warns of a chapter time the format cannot store. This
+// is the shape of trimming a chaptered M4A or M4B.
+func TestProcessCopyCutKeepsAACChaptersOnTheirStep(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	wav := filepath.Join(dir, "src.wav")
+	if err := os.WriteFile(wav, mediatest.SegmentedWAV(2, 44100,
+		mediatest.Segment{Seconds: 1, FreqHz: 440}, mediatest.Segment{Seconds: 1, FreqHz: 660}, mediatest.Segment{Seconds: 1, FreqHz: 880}), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	in := filepath.Join(dir, "in.m4a")
+	if _, err := media.NewRunner(media.RunnerConfig{}).Transcode(ctx, wav, in, media.Spec{Codec: media.CodecAAC}); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := waxlabel.ParseFile(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, perr := doc.Edit().SetChapters(
+		waxlabel.Chapter{Start: 0, Title: "One"},
+		waxlabel.Chapter{Start: 2500 * time.Millisecond, Title: "Two"},
+	).Prepare()
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	if _, _, err := plan.Execute(ctx, waxlabel.SaveBack()); err != nil {
+		t.Fatal(err)
+	}
+
+	out := filepath.Join(dir, "cut.m4a")
+	res, err := newOfflineClient(t).Process(ctx, ProcessRequest{Input: in, ProcessSpec: ProcessSpec{
+		Cut:    &CutSpec{Ranges: []TimeRange{{Start: 1010 * time.Millisecond, End: 2010 * time.Millisecond}}},
+		Output: ToFile(out),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.CutMode != CutCopy || res.CutSnaps == 0 {
+		t.Fatalf("CutMode = %v, CutSnaps = %d, want a packet copy that snapped; the step below proves nothing without it", res.CutMode, res.CutSnaps)
+	}
+	if hasWarning(res, WarnTagCarry) {
+		t.Errorf("the carry warned: %+v", res.Warnings)
+	}
+	if it := carryItem(t, res.TagCarry, CarryChapters, ""); it.Disposition != DispositionCarried || it.Count != 2 {
+		t.Errorf("TagCarry chapters = %+v, want 2 carried", it)
+	}
+	chs := mustChapters(t, ctx, out)
+	if len(chs) != 2 {
+		t.Fatalf("output carries %d chapters, want 2", len(chs))
+	}
+	if chs[1].Start%time.Millisecond != 0 || chs[1].Start <= time.Second || chs[1].Start >= 2*time.Second {
+		t.Errorf("chapter two starts at %v, want a whole millisecond about 1.5 s in", chs[1].Start)
+	}
+}
+
 // copy-exact needs a container that can state a trim per packet, and delivers
 // exact interior tails: only the head of the second span moves.
 func TestProcessCopyExactSplicesTheInteriorTails(t *testing.T) {

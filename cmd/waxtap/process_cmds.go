@@ -731,6 +731,11 @@ func newTranscodeCmd() *cobra.Command {
 				// own --format; inferOutputFormatProbed refuses such a path
 				// without one, so it is always set when the extension is not.
 				keptDeliveryNote(env, res, keptTarget(res.OutputPath, format), "use --force to re-encode")
+			} else if spec.Transcode != nil && spec.Transcode.Format != waxtap.FormatCopy && res.Unchanged && res.SourceKind == waxtap.SourceLocalFile {
+				// The shortcut stepped aside (the engine would decline the
+				// copy) and the pipeline found the file already is the
+				// output, so it was handed over whole.
+				env.note(noteSameFormatCopied, "%s is already %s in that container; delivered unchanged (use --force to re-encode)", source, res.SourceFormat.Codec)
 			}
 			return emitResult(env, res)
 		},
@@ -797,8 +802,18 @@ func keptTarget(outPath, format string) string {
 // names the output's container and has --force, while download names the
 // --format the user typed and points at transcode, having no --force.
 func keptDeliveryNote(env *appEnv, res *waxtap.Result, target, remedy string) {
-	env.note(noteSameFormatCopied, "the delivered %s stream is already what %s holds; remuxed without re-encoding (%s)",
-		deliveredFamily(res), target, remedy)
+	how := "remuxed without re-encoding"
+	if verbatimDelivery(res) {
+		how = "delivered unchanged"
+	}
+	env.note(noteSameFormatCopied, "the delivered %s stream is already what %s holds; %s (%s)",
+		deliveredFamily(res), target, how, remedy)
+}
+
+// verbatimDelivery reports a kept delivery the pipeline handed over as it
+// arrived (Result.Unchanged), so no remux ran.
+func verbatimDelivery(res *waxtap.Result) bool {
+	return res.Unchanged && res.OutputPath != ""
 }
 
 // deliveredFamily names the codec family of a result's source, for a note

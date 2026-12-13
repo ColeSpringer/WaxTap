@@ -1305,6 +1305,7 @@ func (c *Client) deliverSource(ctx context.Context, req Request, id string, em *
 			OutputPath:   published,
 			SourceBytes:  r.BytesWritten,
 			OutputBytes:  r.BytesWritten,
+			Unchanged:    true,
 			Metadata:     videoMetadataFor(req, a.video),
 		}, nil
 	case outputWriter:
@@ -1335,6 +1336,7 @@ func (c *Client) deliverSource(ctx context.Context, req Request, id string, em *
 			OutputFormat: out,
 			SourceBytes:  r.BytesWritten,
 			OutputBytes:  r.BytesWritten,
+			Unchanged:    true,
 			Metadata:     videoMetadataFor(req, a.video),
 		}, nil
 	}
@@ -1463,6 +1465,7 @@ func (c *Client) produce(ctx context.Context, req Request, id, jobDir, pipeOut s
 			SourceFormat: a.sourceFormat(),
 			OutputFormat: remuxedFormat(a.sourceFormat(), to),
 			SourceBytes:  dlRes.BytesWritten,
+			Unchanged:    to == "",
 			Metadata:     videoMetadataFor(req, a.video),
 		}
 		return srcPath, res, nil
@@ -1476,6 +1479,8 @@ func (c *Client) produce(ctx context.Context, req Request, id, jobDir, pipeOut s
 	}
 
 	pspec := pipelineSpec(req.ProcessSpec, ranges)
+	// The staged source is the audio format selection chose, nothing else.
+	pspec.InputAudioOnly = true
 	pres, err := pipeline.Run(ctx, runner, srcPath, out, pspec, em.pipelineStage)
 	if err != nil {
 		return "", nil, err
@@ -1503,6 +1508,15 @@ func (c *Client) produce(ctx context.Context, req Request, id, jobDir, pipeOut s
 		explicit = cutRanges(req.Cut.Ranges)
 	}
 	res := newProcessResult(SourceYouTube, pres, a.sourceFormat(), loudnessTarget(req.Loudness))
+	// Nothing written (a measure-only run, or a delivery the keep rule found
+	// already is the output) hands the delivery over as it arrived, named as
+	// the caller asked.
+	if pres.OutputPath == "" && remuxedTo == "" {
+		res.Unchanged = true
+		if ext := strings.TrimPrefix(filepath.Ext(req.Output.path), "."); req.Output.kind == outputFile && ext != "" {
+			res.OutputFormat.Extension = strings.ToLower(ext)
+		}
+	}
 	res.OutputFormat = remuxedFormat(res.OutputFormat, remuxedTo)
 	// A copy into the container the output extension named leaves the
 	// delivery's MIME type describing a file that is no longer in that

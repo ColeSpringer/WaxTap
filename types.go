@@ -719,6 +719,12 @@ type Result struct {
 	OutputBytes int64 // bytes delivered to the output sink
 
 	Transcoded bool // audio was re-encoded (not stream-copied); a copy/remux stays false
+	// Unchanged says the output is the input as it arrived, its container
+	// untouched: nothing was transcoded, cut or remuxed. A plain download
+	// says so, and so does a named format the input already met in the
+	// container the output names. A tag pass (an embed, a tag carry) may
+	// still have edited its metadata.
+	Unchanged bool
 	// Skipped says the output already existed and SkipIfExists left it alone:
 	// nothing else in the result describes work, because none was done.
 	Skipped    bool
@@ -1074,6 +1080,15 @@ const (
 	// it. A lossless fallback loses nothing and is not reported; neither
 	// is a decode the request named (an accurate cut, a crossfade).
 	WarnCutDecoded
+	// WarnCopyDecoded reports a source already in the format the request
+	// named, which is delivered as a copy (or, for an Opus source under a
+	// cap normalize, given the gain in its header), whose copy the engine
+	// declined, so the named lossy encoder ran on it: a second generation
+	// the request did not ask for. The detail names the cause where WaxTap
+	// can (a chained stream, a Vorbis front trim into Ogg). A lossless
+	// output loses nothing and is not reported, and neither is a cut
+	// (WarnCutDecoded).
+	WarnCopyDecoded
 )
 
 func (w WarningCode) String() string {
@@ -1134,6 +1149,8 @@ func (w WarningCode) String() string {
 		return "gapless-dropped"
 	case WarnCutDecoded:
 		return "cut-decoded"
+	case WarnCopyDecoded:
+		return "copy-decoded"
 	default:
 		return "unknown"
 	}

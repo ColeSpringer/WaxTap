@@ -5,7 +5,8 @@ SponsorBlock segments, split by CUE sheet, and measure or normalize loudness.
 It is a Go library and the `waxtap` CLI, one static binary in pure Go with no
 yt-dlp or ffmpeg behind it.
 
-A plain download keeps the source stream untouched. Processing is opt-in.
+A plain download keeps the source stream untouched. Processing is opt-in, and
+an output name asks for it: `-o song.mp3` is an MP3.
 
 > WaxTap targets public videos. Private, age-restricted, and login-gated videos
 > are expected failures.
@@ -28,6 +29,7 @@ prompt SmartScreen.
 waxtap info <url>                               # metadata and best audio
 waxtap formats <url>                            # every audio format
 waxtap download <url> -o track                  # keep the source stream
+waxtap download <url> -o track.mp3              # the name picks the format
 waxtap download <url> --format flac -o track.flac
 waxtap download <url> --sponsorblock --normalize --format mp3 -o track.mp3
 waxtap download <url> --embed-metadata --embed-thumbnail
@@ -52,11 +54,14 @@ local file, `transcode` and `normalize` also a directory (`-r` recurses), and
 - Formats: `--format` takes `copy`, `flac`, `alac`, `wav`, `aiff`, `wavpack`,
   `ape`, `mp3`, `aac`, `he-aac`, `opus`, or `vorbis`. Without it the output
   extension picks the format, and a container that holds several codecs
-  (`.mka`, `.m4a`, `.ogg`) keeps the source codec when it can. YouTube's audio
+  (`.mka`, `.m4a`, `.ogg`) keeps the source codec when it can. A download
+  named `.webm` keeps YouTube's Opus stream untouched, one named `.m4a` gets
+  its AAC as a flat MP4, and an extensionless name keeps whatever arrived. YouTube's audio
   is lossy, so FLAC from a download is a larger file, not a better one. A
   source already in the target format is copied; `transcode --force` re-encodes
-  it. Local inputs can be any of those formats, plus WMA and Musepack, which
-  are decode-only.
+  it, and a stream no copy can carry, such as a chained Ogg radio recording, is
+  re-encoded with a `copy-decoded` warning. Local inputs can be any of those
+  formats, plus WMA and Musepack, which are decode-only.
 - Cuts: `--cut-range START-END` removes a span and repeats. `--cut-mode smart`,
   the default, copies packets when the codec allows it (Opus, AAC), which costs
   up to one frame, about 20 ms, at each interior join. `accurate` decodes for
@@ -76,7 +81,9 @@ local file, `transcode` and `normalize` also a directory (`-r` recurses), and
   art, and `--cover-art square` crops the bars off an Art Track's release art.
   Tags come from the video and its page; nothing is looked up elsewhere.
   Processing a local file carries its tags, cover art, chapters, and lyrics to
-  the output and reports whatever the new format cannot hold.
+  the output, those of a legacy tag the file's own tags lack included (an
+  ID3v1 tag, or an ID3v2 tag ahead of a FLAC), and reports whatever the new
+  format cannot hold.
 - Playlists and channels: `--download-archive` (yt-dlp compatible) skips what
   an earlier run fetched. `--concurrency`, `--sleep-interval`, `--max-items`,
   and `--max-downloads` pace and bound a run. `--output-template` names files

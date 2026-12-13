@@ -1,10 +1,13 @@
 package waxtap
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/colespringer/waxlabel"
 	"github.com/colespringer/waxlabel/tag"
@@ -63,7 +66,8 @@ func (c *Client) carryTags(ctx context.Context, srcPath, outPath, dest string, c
 		c.log.Debug("tag carry: source not readable", "path", srcPath, "err", err)
 		return nil
 	}
-	if src.Tags().Len() == 0 && len(src.Pictures()) == 0 && len(src.Chapters()) == 0 && len(src.SyncedLyrics()) == 0 {
+	floor := legacyFloorOf(src, own)
+	if src.Tags().Len() == 0 && len(src.Pictures()) == 0 && len(src.Chapters()) == 0 && len(src.SyncedLyrics()) == 0 && floor.empty() {
 		return nil
 	}
 	out := warnName(dest, outPath)
@@ -88,9 +92,15 @@ func (c *Client) carryTags(ctx context.Context, srcPath, outPath, dest string, c
 	// nothing, which the transfer grades as no item at all.
 	tr := src.Transfer()
 	var chapters, lyrics *cutRemap
-	if cut != nil {
+	var srcEnd time.Duration
+	if cut == nil {
+		if opened, ok := openedAtEnd(src.Chapters(), src.Properties().Duration()); ok {
+			tr.SetChapters(opened...)
+		}
+	} else {
+		srcEnd = cmp.Or(src.Properties().Duration(), cut.total)
 		if chs := src.Chapters(); len(chs) > 0 {
-			kept := remapChapters(chs, cut)
+			kept := remapChaptersOn(chs, cut, chapterDest{step: dst.Capabilities().Chapters.ChapterTimeUnit, srcEnd: srcEnd})
 			tr.SetChapters(kept...)
 			chapters = &cutRemap{kept: len(kept), removed: len(chs) - len(kept), input: len(chs)}
 		}
@@ -115,8 +125,10 @@ func (c *Client) carryTags(ctx context.Context, srcPath, outPath, dest string, c
 	// malformed entry beside nothing but own-audio values would otherwise go
 	// unsaid.
 	//
-	// The dry run costs no write: Transfer.Plan is a pure simulation.
-	if own == ownAudioDrop && chapters == nil && lyrics == nil && len(unprojectedSourceNotes(src)) == 0 {
+	// The dry run costs no write: Transfer.Plan is a pure simulation. A legacy
+	// floor is the carry's own write and report, so a source holding one
+	// always runs.
+	if own == ownAudioDrop && chapters == nil && lyrics == nil && len(unprojectedSourceNotes(src)) == 0 && floor.empty() {
 		if pre, perr := tr.Plan(dst.Capabilities().Format); perr == nil && nothingToSay(pre) {
 			c.log.Debug("tag carry: nothing the output could hold", "from", srcPath, "to", outPath)
 			return nil
@@ -177,9 +189,17 @@ func (c *Client) carryTags(ctx context.Context, srcPath, outPath, dest string, c
 		}
 	}
 
+	// What the source's legacy blocks hold is written last, onto a document
+	// the fix-ups above may have rewritten, so it reads the output afresh.
+	lnotes, lerr := carryLegacy(ctx, outPath, floor, cut, srcEnd, tc)
+	if lerr != nil {
+		notes = append(notes, fmt.Sprintf("tags from the source's legacy tag block could not be carried: %v", lerr))
+	}
+	notes = append(notes, lnotes...)
+
 	if len(notes) > 0 {
 		lead := "metadata carried to %s with losses: %s"
-		if !landedRemains(report) {
+		if !tc.landed() {
 			// Nothing landed, so a "carried with losses" claim would be
 			// false: a source whose only metadata is a chapter set, carried
 			// into a format that stores none, or one the cut emptied.
@@ -224,31 +244,33 @@ func lyricSets(sls []waxlabel.SyncedLyrics) int {
 	return n
 }
 
-// landedRemains reports whether the transfer wrote anything (carried or
-// downgraded; excluded and dropped items move nothing). A chapter or lyric set
-// the cut emptied never entered the transfer, so it cannot count.
-func landedRemains(r waxlabel.TransferReport) bool {
-	for _, it := range r.Items {
-		if it.Disposition == waxlabel.Carried || it.Disposition == waxlabel.Lossy {
-			return true
-		}
-	}
-	return false
-}
-
 // unprojectedSourceNotes relays the source's read warnings about tag content
 // no reader can project (a native key the canonical vocabulary cannot
 // represent, a malformed entry): such an item never enters the canonical set,
 // so the transfer report cannot account for it and it stays behind on the
-// source.
+// source. iTunes' machine tags are left out (iTunesMachineKeys).
 func unprojectedSourceNotes(src *waxlabel.Document) []string {
 	var notes []string
 	for _, w := range src.Warnings() {
-		if w.Code == waxlabel.WarnInvalidTagKey || w.Code == waxlabel.WarnMalformedTagEntry {
+		if w.Code == waxlabel.WarnMalformedTagEntry || (w.Code == waxlabel.WarnInvalidTagKey && !iTunesMachineKeys(w)) {
 			notes = append(notes, w.Message)
 		}
 	}
 	return notes
+}
+
+// iTunesMachineKeys reports an invalid-tag-key warning about iTunes' encode
+// tags alone: iTunSMPB (the gapless trim), iTunNORM (the Sound Check level)
+// and iTunPGAP (gapless playback). An MP4 freeform keeps their mixed-case
+// names, which fail the canonical key syntax, so every AAC file iTunes,
+// fdkaac or WaxFlow writes draws one. They state the source's own encode,
+// which an output's encoder states afresh, so they are no loss to report.
+// iTunes' content tags (iTunes_CDDB_*, iTunEXTC, iTunMOVI) are a loss no
+// encoder restates, so a warning that names one still counts.
+func iTunesMachineKeys(w waxlabel.Warning) bool {
+	return len(w.NativeNames) > 0 && !slices.ContainsFunc(w.NativeNames, func(n string) bool {
+		return n != "iTunSMPB" && n != "iTunNORM" && n != "iTunPGAP"
+	})
 }
 
 // transferLosses lists a transfer's dropped or downgraded items, one note per
@@ -369,27 +391,15 @@ func (c *Client) remapLyricText(ctx context.Context, postDoc *waxlabel.Document,
 	if !ok {
 		return 0, nil
 	}
-	texts := make([]string, 0, len(values))
-	dropped, changed, skippedOffset := 0, false, false
-	for _, v := range values {
-		if lrcHasOffset(v) {
-			// [offset:] shifts every timestamp in the sheet, and the parser
-			// applies it. Rewriting the times would bake it in while the tag
-			// stayed, so the next reader would apply it twice. Left alone and
-			// reported rather than quietly mangled.
-			texts = append(texts, v)
-			skippedOffset = true
-			continue
-		}
-		out, gone, moved := remapLRCLines(v, cut)
-		dropped += gone
-		changed = changed || moved
-		if out != "" || !moved {
-			texts = append(texts, out)
-		}
-	}
+	out, kept, dropped, changed, skippedOffset := remapLyricTexts(values, cut)
 	if skippedOffset {
 		return dropped, errLyricOffset
+	}
+	var texts []string
+	for i, t := range out {
+		if kept[i] {
+			texts = append(texts, t)
+		}
 	}
 	// Whether anything moved, not whether anything went: a cut that removes
 	// audio before every line drops none of them and shifts all of them, and
@@ -418,6 +428,29 @@ func (c *Client) remapLyricText(ctx context.Context, postDoc *waxlabel.Document,
 		tc.countRemoved(CarryField, string(tag.Lyrics), dropped)
 	}
 	return dropped, nil
+}
+
+// remapLyricTexts moves the timed lines of each lyrics text through a cut
+// (remapLRCLines): out[i] is texts[i] rewritten, kept[i] false where the cut
+// took every line of it, dropped the timed lines it took, and changed whether
+// anything moved. A sheet with an [offset:] tag is left as it is and
+// reported: the tag shifts every timestamp and the parser applies it, so
+// rewriting the times would bake it in while the tag stayed, and the next
+// reader would apply it twice.
+func remapLyricTexts(texts []string, cut *appliedCut) (out []string, kept []bool, dropped int, changed, offset bool) {
+	out, kept = make([]string, len(texts)), make([]bool, len(texts))
+	for i, v := range texts {
+		out[i], kept[i] = v, true
+		if lrcHasOffset(v) {
+			offset = true
+			continue
+		}
+		rewritten, gone, moved := remapLRCLines(v, cut)
+		dropped += gone
+		changed = changed || moved
+		out[i], kept[i] = rewritten, rewritten != "" || !moved
+	}
+	return out, kept, dropped, changed, offset
 }
 
 // errLyricOffset reports a sheet this pass will not touch; see remapLyricText.

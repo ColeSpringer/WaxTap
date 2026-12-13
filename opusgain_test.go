@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/colespringer/waxlabel"
@@ -274,3 +275,75 @@ func TestNormalizeOpusZeroGainKeepsTheGainTags(t *testing.T) {
 		t.Errorf("REPLAYGAIN_TRACK_GAIN = %v, want it kept: the audio and its loudness are unchanged", v)
 	}
 }
+
+// A chained Ogg Opus file, the shape a recording of a stream takes, is one
+// the engine will not packet-copy: each link opens with its own head, which
+// no muxer carries. The gain cannot ride the head, so a cap normalize of one
+// encodes, on its own and in an album, and the output plays every link.
+func TestNormalizeChainedOpusEncodes(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	c := newOfflineClient(t)
+	rip := filepath.Join(dir, "rip.opus")
+	if err := os.WriteFile(rip, mediatest.ChainedOpus(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out := filepath.Join(dir, "norm.opus")
+	res, err := c.Process(ctx, ProcessRequest{Input: rip, ProcessSpec: ProcessSpec{
+		Output: ToFile(out), Transcode: &TranscodeSpec{Format: FormatOpus},
+		Loudness: &LoudnessSpec{Mode: LoudnessApply, Target: -20},
+	}})
+	if err != nil {
+		t.Fatalf("cap normalize of a chained Opus: %v", err)
+	}
+	if !res.Transcoded || !res.LoudnessApplied || res.Loudness.HeaderGain {
+		t.Errorf("Transcoded=%v LoudnessApplied=%v HeaderGain=%v, want an encode", res.Transcoded, res.LoudnessApplied, res.Loudness.HeaderGain)
+	}
+	if d := warningDetail(res, WarnCopyDecoded); !strings.Contains(d, "chained stream") {
+		t.Errorf("copy-decoded = %q, want the encode the head would have spared named", d)
+	}
+	pr, err := c.engine().Probe(ctx, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, _ := pr.AudioStream(); a.Samples != mediatest.ChainedOpusSamples {
+		t.Errorf("output holds %d samples, want every link's %d", a.Samples, mediatest.ChainedOpusSamples)
+	}
+
+	plain := opusFixture(t, c, dir, "plain")
+	album, err := c.ProcessAlbum(ctx, []AlbumTrack{
+		{Input: rip, Output: filepath.Join(dir, "album", "rip.opus")},
+		{Input: plain, Output: filepath.Join(dir, "album", "plain.opus")},
+	}, -20, TranscodeSpec{Format: FormatOpus}, WithAlbumPeakMode(PeakCap))
+	if err != nil {
+		t.Fatalf("cap album with a chained Opus member: %v", err)
+	}
+	if album.HeaderGain {
+		t.Error("the album rode the head, want every member encoded")
+	}
+	if d := warningIn(album.Warnings, WarnCopyDecoded); !strings.Contains(d, "rip.opus") || !strings.Contains(d, "chained stream") {
+		t.Errorf("album copy-decoded = %q, want the member that forced the encode named", d)
+	}
+
+	// An album that never planned the head (limit, or another format) was
+	// always going to encode, so a chained member forces nothing to report.
+	for name, tc := range map[string]struct {
+		format TranscodeFormat
+		mode   PeakMode
+	}{"limit": {FormatOpus, PeakLimit}, "flac": {FormatFLAC, PeakCap}} {
+		album, err := c.ProcessAlbum(ctx, []AlbumTrack{
+			{Input: rip, Output: filepath.Join(dir, name, "rip."+transcodeCodec(tc.format).Extension())},
+			{Input: plain, Output: filepath.Join(dir, name, "plain."+transcodeCodec(tc.format).Extension())},
+		}, -20, TranscodeSpec{Format: tc.format}, WithAlbumPeakMode(tc.mode))
+		if err != nil {
+			t.Fatalf("%s album: %v", name, err)
+		}
+		if hasWarningIn(album.Warnings, WarnCopyDecoded) {
+			t.Errorf("%s album warned copy-decoded: %v", name, album.Warnings)
+		}
+	}
+}
+
+// hasWarningIn reports whether ws holds a warning with code.
+func hasWarningIn(ws []Warning, code WarningCode) bool { return warningIn(ws, code) != "" }

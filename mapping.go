@@ -115,7 +115,8 @@ const minPlausibleBitrate = 1000 // bits/sec
 // ValidateProcessSpec checks a ProcessSpec without acquiring or processing media.
 // Invalid specs return an error that wraps [ErrIncompatibleSpec].
 // [Client.Download], [Client.Stream], and [Client.Process] call it automatically;
-// callers may use it to fail before starting batch work.
+// callers may use it to fail before starting batch work. A spec with no Output
+// yet (batch work names its files per item) skips the checks that read it.
 func ValidateProcessSpec(s ProcessSpec) error { return validateProcessSpec(s) }
 
 // validateProcessSpec rejects unsupported ProcessSpec combinations before
@@ -286,7 +287,7 @@ func validateCutEncodeNeed(s ProcessSpec) error {
 	}
 	// Only Matroska states a trim per packet, which is what an exact interior
 	// splice is written as, so the output has to be one.
-	if cut && s.Cut.Mode == CutCopyExact {
+	if cut && s.Cut.Mode == CutCopyExact && s.Output.kind != outputNone {
 		if s.Output.kind != outputFile || !exactSpliceExt(s.Output.path) {
 			return fmt.Errorf("%w: copy-exact needs a .mka, .mkv, or .webm output, the containers that state a trim per packet", waxerr.ErrIncompatibleSpec)
 		}
@@ -1017,10 +1018,28 @@ func warnCutDecoded(em *emitter, pres pipeline.Result) {
 	case media.DeclinedContainer:
 		why = "raw ADTS (.aac) cannot state the trims this cut needs"
 		fix = "name .m4a or .mka to copy the packets"
+	case media.DeclinedChained:
+		why = "the source is a chained stream (a radio recording's links, each with its own headers), which no packet copy carries"
 	default:
 		why = "the packet copy declined this cut's shape (a span must hold a whole packet, and the packet walk must index the source)"
 	}
 	em.warn(WarnCutDecoded, fmt.Sprintf("the cut decoded and re-encoded the audio as %s, a second lossy generation, because %s; %s", pres.OutputCodec, why, fix))
+}
+
+// warnCopyDecoded reports a source already in the codec the request named
+// whose copy the engine declined, so the named encoder ran on it. A match is
+// otherwise delivered as a copy, so a lossy output is a second generation
+// nothing said was coming; a lossless one loses nothing and says nothing.
+func warnCopyDecoded(em *emitter, pres pipeline.Result) {
+	if !pres.CopyDeclined || pres.OutputCodec.IsLossless() {
+		return
+	}
+	why := pres.CopyDeclinedWhy
+	if why == "" {
+		why = "its packets cannot be copied into this container unchanged"
+	}
+	em.warn(WarnCopyDecoded, fmt.Sprintf("the source is already %s, but %s, so it was re-encoded to %s: a second lossy generation; a lossless --format loses nothing further",
+		pres.SourceCodec, why, pres.OutputCodec))
 }
 
 // warnRendered raises the warnings any finished pipeline run can carry,
@@ -1030,6 +1049,7 @@ func warnCutDecoded(em *emitter, pres pipeline.Result) {
 func warnRendered(em *emitter, spec ProcessSpec, pres pipeline.Result) {
 	warnCutSnapped(em, pres)
 	warnCutDecoded(em, pres)
+	warnCopyDecoded(em, pres)
 	warnLoudnessTargetMissed(em, spec.Loudness, pres)
 	warnImplicitDownmix(em, spec, pres)
 	warnImplicitLossy(em, spec, pres)

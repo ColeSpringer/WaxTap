@@ -30,6 +30,7 @@ object.
 | `bitrate-adjusted` | the encoder used the nearest bit rate it supports |
 | `cut-snapped` | a packet-level cut moved interior joins to the packet grid |
 | `cut-decoded` | a `smart` cut had to decode a lossy source, a second generation |
+| `copy-decoded` | the source was already in the named format but could not be copied (a chained stream, say), so it was re-encoded, a second lossy generation |
 | `gapless-dropped` | a copy into raw ADTS (`.aac`) kept the encoder delay and padding as audio |
 | `input-damage` | the input was damaged; the readable audio was delivered, and `--json` counts what is missing as `inputLoss` |
 | `input-note` | the decoder's remarks on an undamaged input |
@@ -43,7 +44,7 @@ object.
 | `channels-ignored` | `--itag` names an exact encoding, so `--channels` had no say |
 | `channels-unavailable` | the requested layout was not available; the delivered one is named |
 | `concurrency-clamped` | `--concurrency` exceeded the maximum and was clamped |
-| `container-ext-mismatch` | the output extension does not match the source container, which was copied unchanged |
+| `container-ext-mismatch` | an output extension WaxTap reads as no format does not match the source container, which was copied unchanged |
 | `cover-art-remuxed` | the source was remuxed, packets unchanged, into a container that can hold cover art |
 | `cue-data-track` | the CUE sheet's data track was skipped; the pieces keep the disc's numbering |
 | `cue-file-mismatch` | the CUE sheet names a different file than the rip being split |

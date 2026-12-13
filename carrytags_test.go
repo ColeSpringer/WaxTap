@@ -574,3 +574,112 @@ func TestTagCarryRemappedKeepsOrderAndCounts(t *testing.T) {
 		t.Errorf("dropped set after a cut = %+v, want the remap's 2 dropped with the 1 the cut took beside it", it)
 	}
 }
+
+// An AAC file iTunes, fdkaac or WaxFlow writes carries iTunes' machine tags
+// (iTunSMPB, the gapless trim) as MP4 freeforms whose names fail the
+// canonical key syntax. They state the source's own encode, so carrying the
+// rest of the file's tags says nothing about them, while any other key no
+// reader can project still warns.
+func TestCarryTagsLeavesITunesMachineKeysUnsaid(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	c := newOfflineClient(t)
+	wav := filepath.Join(dir, "src.wav")
+	if err := os.WriteFile(wav, mediatest.SineWAV(2, 2), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	in := filepath.Join(dir, "in.m4a")
+	if _, err := c.Process(ctx, ProcessRequest{Input: wav, ProcessSpec: ProcessSpec{Output: ToFile(in), Transcode: &TranscodeSpec{Format: FormatAAC}}}); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := waxlabel.ParseFile(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(doc.Warnings(), func(w waxlabel.Warning) bool {
+		return w.Code == waxlabel.WarnInvalidTagKey && slices.Contains(w.NativeNames, "iTunSMPB")
+	}) {
+		t.Fatalf("the fixture draws no invalid-tag-key warning naming iTunSMPB (%v); the case below proves nothing", doc.Warnings())
+	}
+	plan, err := doc.Edit().Set(tag.Title, "Carried Title").Prepare()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := plan.Execute(ctx, waxlabel.SaveBack()); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := c.Process(ctx, ProcessRequest{Input: in, ProcessSpec: ProcessSpec{Output: ToFile(filepath.Join(dir, "out.flac")), Transcode: &TranscodeSpec{Format: FormatFLAC}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasWarning(res, WarnTagCarry) {
+		t.Errorf("the carry warned: %+v", res.Warnings)
+	}
+	if it := carryItem(t, res.TagCarry, CarryField, string(tag.Title)); it.Disposition != DispositionCarried {
+		t.Errorf("TITLE = %+v, want carried", it)
+	}
+}
+
+func TestITunesMachineKeys(t *testing.T) {
+	for _, tc := range []struct {
+		names []string
+		want  bool
+	}{
+		{[]string{"iTunSMPB"}, true},
+		{[]string{"iTunSMPB", "iTunNORM", "iTunPGAP"}, true},
+		// The content tags no encoder restates are a loss to report.
+		{[]string{"iTunSMPB", "iTunes_CDDB_IDs"}, false},
+		{[]string{"iTunEXTC"}, false},
+		{[]string{"iTunMOVI"}, false},
+		{[]string{"iTunSMPB", "My Field"}, false},
+		{nil, false},
+	} {
+		w := waxlabel.Warning{Code: waxlabel.WarnInvalidTagKey, NativeNames: tc.names}
+		if got := iTunesMachineKeys(w); got != tc.want {
+			t.Errorf("iTunesMachineKeys(%q) = %v, want %v", tc.names, got, tc.want)
+		}
+	}
+}
+
+// A copy cut's remap keeps the precision a time was stated in (a whole
+// millisecond, or else the destination's step), leaves a finer one as it is,
+// and opens a last chapter that ran to the end of the file, so the output
+// ends it at its own end.
+func TestRemapChaptersOnTheDestination(t *testing.T) {
+	// Keep [0, 1s) and [1.502321995s, 3s): a join off every step.
+	join := 1502321995 * time.Nanosecond
+	cut := &appliedCut{
+		keeps: []cutrange.Range{{Start: 0, End: time.Second}, {Start: join, End: 3 * time.Second}},
+		total: 3 * time.Second,
+	}
+	const step = 100 * time.Nanosecond
+	chs := []waxlabel.Chapter{
+		{Start: 0, End: 2 * time.Second, Title: "On a millisecond"},
+		{Start: 2 * time.Second, End: 2200*time.Millisecond + 300, Title: "Then on a step"},
+		{Start: 2200*time.Millisecond + 300, End: 2500*time.Millisecond + 7, Title: "Finer"},
+		{Start: 2500*time.Millisecond + 7, End: 3 * time.Second, Title: "To the end"},
+	}
+	shift := join - time.Second
+	got := remapChaptersOn(chs, cut, chapterDest{step: step, srcEnd: 3 * time.Second})
+	want := []waxlabel.Chapter{
+		{Start: 0, End: (2*time.Second - shift).Round(time.Millisecond), Title: "On a millisecond"},
+		{Start: (2*time.Second - shift).Round(time.Millisecond), End: (2200*time.Millisecond + 300 - shift).Round(step), Title: "Then on a step"},
+		{Start: (2200*time.Millisecond + 300 - shift).Round(step), End: 2500*time.Millisecond + 7 - shift, Title: "Finer"},
+		{Start: 2500*time.Millisecond + 7 - shift, Title: "To the end"},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("remapChaptersOn = %+v, want %+v", got, want)
+	}
+	// The chapter before a removed tail becomes the last and ends where the
+	// output does, so it opens too.
+	tail := &appliedCut{keeps: []cutrange.Range{{Start: 0, End: 2 * time.Second}}, total: 3 * time.Second}
+	got = remapChaptersOn(chs[:2], tail, chapterDest{step: step, srcEnd: 3 * time.Second})
+	if len(got) != 1 || got[0].End != 0 {
+		t.Errorf("remap before a removed tail = %+v, want one open chapter", got)
+	}
+	// The embed's remap asks nothing of a destination.
+	if got := remapChapters(chs, cut); got[3].End == 0 || got[0].End%step == 0 {
+		t.Errorf("remapChapters = %+v, want the mapped times as computed", got)
+	}
+}

@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/colespringer/waxflow"
+
 	"github.com/colespringer/waxtap/v3/waxerr"
 )
 
@@ -47,9 +49,8 @@ var inferableContainers = map[string]bool{
 //
 // WaxFlow exports no per-driver extension list, so this is kept by hand against
 // its format/registry.go. The other extension-keyed tables (needsForcedMuxer,
-// ContainerAccepts, the batch planner's extPossiblyCodec, the facade's
-// pictureCapableExt) consult it rather than restating it, and their tests walk
-// DecodeOnlyExts.
+// ContainerAccepts, the batch planner's extPossiblyCodec) consult it rather
+// than restating it, and their tests walk DecodeOnlyExts.
 var decodeOnlyContainers = map[string]string{
 	"wma": "WMA", "asf": "WMA",
 	"mpc": "Musepack", "mp+": "Musepack", "mpp": "Musepack",
@@ -304,6 +305,67 @@ func SourceFamilyCodec(name, outExt string) (Codec, bool) {
 		return CodecWAV, true
 	}
 	return CodecCopy, false
+}
+
+// NativeExt is the extension a packet copy of the codec named codecName into
+// its own output row's default form is written under (an Opus stream's
+// .opus, a Vorbis stream's .ogg): the container RemuxContainer lands it in
+// with no override. ok is false for a codec no row writes.
+func NativeExt(codecName string) (ext string, ok bool) {
+	c, ok := SourceFamilyCodec(codecName, "")
+	if !ok {
+		return "", false
+	}
+	format, ok := codecFormat(c)
+	if !ok {
+		return "", false
+	}
+	return waxflow.OutputExt(format, ""), true
+}
+
+// SameContainer reports whether two extensions (no dot, any case) name one
+// container: .opus, .ogg and .oga are all Ogg; .m4a, .mp4 and .m4b all MP4;
+// .mka and .mkv both Matroska.
+func SameContainer(a, b string) bool {
+	family := func(ext string) string {
+		switch ext = strings.ToLower(ext); ext {
+		case "opus", "ogg", "oga":
+			return "ogg"
+		case "m4a", "mp4", "m4b":
+			return "mp4"
+		case "mkv":
+			return "mka"
+		}
+		return ext
+	}
+	return family(a) == family(b)
+}
+
+// ProbedContainerNamed reports whether a file whose probe names container
+// ("ogg", "mka", "flac", as ProbeFormat.Container gives it) is in the
+// container a file named with extension ext (no dot, any case) is: Ogg is
+// .ogg, .oga or .opus, Matroska .mka, .mkv or .webm, and so on.
+func ProbedContainerNamed(container, ext string) bool {
+	ext = strings.ToLower(ext)
+	switch container {
+	case "ogg":
+		return SameContainer(ext, "ogg")
+	case "mka":
+		return SameContainer(ext, "mka") || ext == "webm"
+	case "mp4":
+		return SameContainer(ext, "mp4")
+	case "wav":
+		return IsWAVExt(ext)
+	case "aiff":
+		return IsAIFFExt(ext)
+	case "adts":
+		return ext == "aac"
+	case "wavpack":
+		return ext == "wv"
+	case "flac", "mp3", "ape":
+		return ext == container
+	}
+	return false
 }
 
 // SourceMatches reports whether an encode to target would deliver the codec

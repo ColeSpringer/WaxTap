@@ -107,9 +107,10 @@ func TestTranscodeSameFormatRemux(t *testing.T) {
 
 // The same-format shortcut copies a file already in the named format, and
 // steps aside where the engine would decline that copy: a Vorbis stream that
-// starts before time zero cannot go into Ogg unchanged, and the user named an
-// encoder, so the run encodes rather than failing on a copy nobody asked for.
-// An explicit copy of the same file is refused, saying what would work.
+// starts before time zero cannot go into Ogg unchanged. Into the Ogg it is
+// already in, no copy is needed: the file is the output, delivered whole and
+// said to be. An explicit copy of the same file is refused, saying what would
+// work.
 func TestTranscodeSameFormatEncodesWhereTheCopyDeclines(t *testing.T) {
 	dir := t.TempDir()
 	plain := filepath.Join(dir, "plain.ogg")
@@ -130,20 +131,20 @@ func TestTranscodeSameFormatEncodesWhereTheCopyDeclines(t *testing.T) {
 	out := filepath.Join(dir, "out.ogg")
 	stdout, _, err := runTranscode(t, in, "--format", "vorbis", "-o", out, "--json")
 	if err != nil {
-		t.Fatalf("a named vorbis on a front-trimmed vorbis: %v, want an encode", err)
+		t.Fatalf("a named vorbis on a front-trimmed vorbis: %v", err)
 	}
-	if transcodedFalse(t, stdout) {
-		t.Errorf("want transcoded:true, the copy being one the engine declines:\n%s", stdout)
+	if !transcodedFalse(t, stdout) {
+		t.Errorf("want transcoded:false, the file already being the output:\n%s", stdout)
 	}
-	if c := probeCodec(t, out); c != "vorbis" {
-		t.Errorf("output codec = %q, want vorbis", c)
+	if got, _ := os.ReadFile(out); !bytes.Equal(got, trimmed) {
+		t.Error("the output is not the input's bytes")
 	}
 	_, stderr, err := runTranscode(t, in, "--format", "vorbis", "-o", filepath.Join(dir, "out2.ogg"))
 	if err != nil {
 		t.Fatalf("the same run in human mode: %v", err)
 	}
-	if strings.Contains(stderr, "without re-encoding") {
-		t.Errorf("stderr claims a copy that did not happen:\n%s", stderr)
+	if !strings.Contains(stderr, "delivered unchanged") {
+		t.Errorf("stderr does not say the file was handed over whole:\n%s", stderr)
 	}
 
 	_, _, err = runTranscode(t, in, "--format", "copy", "-o", filepath.Join(dir, "copy.ogg"))
@@ -646,5 +647,52 @@ func TestKeptTargetNamesTheContainerOrTheFormat(t *testing.T) {
 		if got := keptTarget(tc.path, tc.format); got != tc.want {
 			t.Errorf("keptTarget(%q, %q) = %q, want %q", tc.path, tc.format, got, tc.want)
 		}
+	}
+}
+
+// A kept delivery named for its own container is handed over as it arrived,
+// and the note says so; one named for another container was remuxed. On
+// download, the first is the plain download it looks like and says nothing,
+// whether the name or --format picked the format; the second says which
+// container it landed in.
+func TestKeptDeliveryNotesSayWhetherAnythingWasRewritten(t *testing.T) {
+	kept := func(out string) *waxtap.Result {
+		return &waxtap.Result{
+			SourceKind:   waxtap.SourceYouTube,
+			SourceFormat: waxtap.Format{Codec: "opus", Extension: "webm"},
+			OutputPath:   out,
+			Unchanged:    strings.HasSuffix(out, ".webm"),
+		}
+	}
+	var buf bytes.Buffer
+	keptDeliveryNote(noteEnv(&buf), kept("/tmp/a.webm"), ".webm", "use --force to re-encode")
+	if !strings.Contains(buf.String(), "delivered unchanged") {
+		t.Errorf("note = %q, want the delivery named unchanged", buf.String())
+	}
+	buf.Reset()
+	keptDeliveryNote(noteEnv(&buf), kept("/tmp/a.opus"), ".opus", "use --force to re-encode")
+	if !strings.Contains(buf.String(), "remuxed without re-encoding") {
+		t.Errorf("note = %q, want the remux named", buf.String())
+	}
+
+	for _, tc := range []struct {
+		name string
+		df   *downloadFlags
+		out  string
+		want string // "" for no note
+	}{
+		{"an inferred name for the delivery's container", &downloadFlags{outFormat: waxtap.FormatOpus, outFormatSet: true, outFromContainer: true}, "/tmp/a.webm", ""},
+		{"--format into the delivery's container", &downloadFlags{format: "opus"}, "/tmp/a.webm", ""},
+		{"an inferred name for another container", &downloadFlags{outFormat: waxtap.FormatOpus, outFormatSet: true}, "/tmp/a.opus", "already what .opus holds; remuxed"},
+		{"--format into another container", &downloadFlags{format: "opus"}, "/tmp/a.opus", "already what --format opus holds; remuxed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			finishItem(noteEnv(&buf), noteEnv(&buf), tc.df, "dummyVideo0", kept(tc.out))
+			got := buf.String()
+			if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
+				t.Errorf("note = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

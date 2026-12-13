@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -110,10 +111,11 @@ func TestProcessMusepackSource(t *testing.T) {
 // output that stores chapters, and a cut remaps them like any other carried
 // chapter set: a chapter whose content the cut removed is dropped, the rest
 // shift by the audio removed before them, and the start-only form (End zero,
-// the untitled last chapter included) survives the remap. The items a
-// chapter tag carries beside its title (Middle has an artist and a track
-// number) are the chapter's metadata, not the file's, and must not surface
-// as output tags.
+// the untitled last chapter included) survives the remap. The marks count
+// samples, finer than the millisecond FLAC stores, which the carry reports
+// as a downgrade (WaxLabel grades it since v1.9.0). The items a chapter tag
+// carries beside its title (Middle has an artist and a track number) are the
+// chapter's metadata, not the file's, and must not surface as output tags.
 func TestProcessCarriesMusepackChapters(t *testing.T) {
 	c := newOfflineClient(t)
 	ctx := context.Background()
@@ -131,8 +133,19 @@ func TestProcessCarriesMusepackChapters(t *testing.T) {
 	if err != nil {
 		t.Fatalf("process: %v", err)
 	}
-	if hasWarning(res, WarnTagCarry) {
-		t.Errorf("a whole chapter carry warned: %+v", res.Warnings)
+	// The chapter packets count samples, so a mark sits between the 1 ms
+	// steps FLAC's CHAPTERxxx comments count in, and the carry says so.
+	const finer = "chapters downgraded (a chapter time finer than the 1ms the format counts in is not stored exactly)"
+	if got, want := warningDetail(res, WarnTagCarry), "metadata carried to out.flac with losses: "+finer; got != want {
+		t.Errorf("whole carry warned %q, want %q", got, want)
+	}
+	// Intro starts at 0, a whole millisecond; the other three do not.
+	wantItems := []CarryItem{
+		{Kind: CarryChapters, Count: 1, Disposition: DispositionCarried},
+		{Kind: CarryChapters, Count: 3, Disposition: DispositionDowngraded, Reason: "a chapter time finer than the 1ms the format counts in is not stored exactly"},
+	}
+	if res.TagCarry == nil || !slices.Equal(res.TagCarry.Items, wantItems) {
+		t.Errorf("whole carry items = %+v, want %+v", res.TagCarry, wantItems)
 	}
 	doc := parseOutput(t, out)
 	assertChapters(t, "transcode", doc.Chapters(), mediatest.ChapteredMPCChapters())
@@ -154,8 +167,13 @@ func TestProcessCarriesMusepackChapters(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cut: %v", err)
 	}
-	if hasWarning(res, WarnTagCarry) {
-		t.Errorf("a remapped chapter carry warned: %+v", res.Warnings)
+	// The remap keeps the marks' own precision: a cut does not round away a
+	// loss the destination imposes.
+	if got, want := warningDetail(res, WarnTagCarry), "metadata carried to cut.flac with losses: "+finer; got != want {
+		t.Errorf("remapped carry warned %q, want %q", got, want)
+	}
+	if it := carryItem(t, res.TagCarry, CarryChapters, ""); it.Disposition != DispositionDowngraded || it.Count != 3 || it.Removed != 1 {
+		t.Errorf("remapped carry chapters = %+v, want 3 downgraded and 1 removed", it)
 	}
 	src := mediatest.ChapteredMPCChapters()
 	assertChapters(t, "cut", parseOutput(t, cutOut).Chapters(), []waxlabel.Chapter{

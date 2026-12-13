@@ -413,3 +413,121 @@ func TestWebOutcomeActionable_VerdictIsNot(t *testing.T) {
 		t.Error("a provider failure still is")
 	}
 }
+
+// Without --format an -o name's extension picks the format, as on transcode:
+// a format-named extension names its format, a container that holds several
+// codecs keeps the delivery's codec where it carries it (FromContainer), and
+// --bitrate needs no --format beside one. An extensionless name, stdout, and
+// a name WaxTap reads as no format keep the source as delivered, and a name
+// for a format WaxTap only reads is refused.
+func TestResolveInfersTheFormatFromTheOutName(t *testing.T) {
+	cases := []struct {
+		name, out, format  string
+		want               waxtap.TranscodeFormat
+		set, fromContainer bool
+	}{
+		{"mp3 names its format", "song.mp3", "", waxtap.FormatMP3, true, false},
+		{"flac names its format", "song.flac", "", waxtap.FormatFLAC, true, false},
+		{"opus names its format", "song.opus", "", waxtap.FormatOpus, true, false},
+		{"m4a keeps what it carries", "song.m4a", "", waxtap.FormatAAC, true, true},
+		{"webm keeps what it carries", "song.webm", "", waxtap.FormatOpus, true, true},
+		{"mka keeps what it carries", "song.MKA", "", waxtap.FormatOpus, true, true},
+		{"no extension keeps the source", "song", "", 0, false, false},
+		{"an unknown extension is just a name", "song.audio", "", 0, false, false},
+		{"stdout keeps the source", "-", "", 0, false, false},
+		{"--format wins", "song.mka", "flac", waxtap.FormatFLAC, true, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			df := &downloadFlags{}
+			cmd := &cobra.Command{Use: "download"}
+			bindDownloadFlags(cmd, df)
+			mustSet(t, cmd, "out", tc.out)
+			if tc.format != "" {
+				mustSet(t, cmd, "format", tc.format)
+			}
+			env := testResolveEnv()
+			if tc.out == "-" {
+				env.out = &bytes.Buffer{} // not a terminal
+			}
+			if err := df.resolve(cmd, env); err != nil {
+				t.Fatalf("resolve: %v", err)
+			}
+			got, set, _ := df.transcodeFormat()
+			if set != tc.set || (set && got != tc.want) || df.outFromContainer != tc.fromContainer {
+				t.Errorf("format %v (set %v, fromContainer %v), want %v (set %v, fromContainer %v)",
+					got, set, df.outFromContainer, tc.want, tc.set, tc.fromContainer)
+			}
+			if spec, err := df.buildProcessSpec(); err == nil && set {
+				if spec.Transcode == nil || spec.Transcode.FromContainer != tc.fromContainer {
+					t.Errorf("Transcode = %+v, want FromContainer %v", spec.Transcode, tc.fromContainer)
+				}
+			}
+		})
+	}
+
+	df := &downloadFlags{}
+	cmd := &cobra.Command{Use: "download"}
+	bindDownloadFlags(cmd, df)
+	mustSet(t, cmd, "out", "song.mp3")
+	mustSet(t, cmd, "bitrate", "192000")
+	if err := df.resolve(cmd, testResolveEnv()); err != nil {
+		t.Errorf("--bitrate beside a format-named -o: %v, want it accepted", err)
+	}
+
+	// A template's literal extension names every file as -o names one; the
+	// default template ends in {ext}, which follows the format instead.
+	for tmpl, want := range map[string]bool{"{title}.mp3": true, "{title} [{id}].{ext}": false} {
+		df = &downloadFlags{}
+		cmd = &cobra.Command{Use: "download"}
+		bindDownloadFlags(cmd, df)
+		mustSet(t, cmd, "output-template", tmpl)
+		if err := df.resolve(cmd, testResolveEnv()); err != nil {
+			t.Fatalf("resolve %q: %v", tmpl, err)
+		}
+		if tf, set, _ := df.transcodeFormat(); set != want || (want && tf != waxtap.FormatMP3) {
+			t.Errorf("template %q: format %v (set %v), want set %v", tmpl, tf, set, want)
+		}
+	}
+
+	// A copy cut keeps the codec by definition, so the name only says which
+	// container the packets go into: no format, as on cut, which a copy cut
+	// would refuse beside it.
+	for _, mode := range []string{"copy", "copy-exact"} {
+		df = &downloadFlags{}
+		cmd = &cobra.Command{Use: "download"}
+		bindDownloadFlags(cmd, df)
+		mustSet(t, cmd, "out", "clip.mka")
+		mustSet(t, cmd, "cut-range", "60-90")
+		mustSet(t, cmd, "cut-mode", mode)
+		if err := df.resolve(cmd, testResolveEnv()); err != nil {
+			t.Fatalf("--cut-mode %s: %v", mode, err)
+		}
+		req, err := df.buildRequest("dummyVideo0", "clip.mka")
+		if err != nil {
+			t.Fatalf("--cut-mode %s: %v", mode, err)
+		}
+		if req.Transcode != nil {
+			t.Errorf("--cut-mode %s -o clip.mka: Transcode = %+v, want none", mode, req.Transcode)
+		}
+	}
+
+	// A templated name is only known per item, where the download checks
+	// copy-exact's container; the early check does not refuse it unseen.
+	df = &downloadFlags{}
+	cmd = &cobra.Command{Use: "download"}
+	bindDownloadFlags(cmd, df)
+	mustSet(t, cmd, "cut-range", "60-90")
+	mustSet(t, cmd, "cut-mode", "copy-exact")
+	if err := df.resolve(cmd, testResolveEnv()); err != nil {
+		t.Errorf("--cut-mode copy-exact under the default template: %v", err)
+	}
+
+	df = &downloadFlags{}
+	cmd = &cobra.Command{Use: "download"}
+	bindDownloadFlags(cmd, df)
+	mustSet(t, cmd, "out", "song.wma")
+	if err := df.resolve(cmd, testResolveEnv()); !isUsageError(err) || !strings.Contains(err.Error(), ".wma") {
+		t.Errorf("resolve = %v, want the .wma name refused", err)
+	}
+}

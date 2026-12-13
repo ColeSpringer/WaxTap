@@ -16,8 +16,8 @@ stale. Every license and notice text is reproduced verbatim.
 | Component | Version | License |
 |---|---|---|
 | Go runtime and standard library | go 1.26 | BSD-3-Clause |
-| github.com/colespringer/waxflow | v0.0.0-20261111201239-c9d965942277 | MIT (see also THIRD-PARTY-NOTICES.md) |
-| github.com/colespringer/waxlabel | v1.8.0 | MIT |
+| github.com/colespringer/waxflow | v0.0.0-20261212132733-e22c81cf3373 | MIT (see also THIRD-PARTY-NOTICES.md) |
+| github.com/colespringer/waxlabel | v1.13.1 | MIT |
 | github.com/dlclark/regexp2/v2 | v2.12.0 | MIT |
 | github.com/dop251/goja | v0.0.0-20261103214539-f5d1d0025744 | MIT / see text / BSD-3-Clause |
 | github.com/go-sourcemap/sourcemap | v2.1.4+incompatible | BSD-2-Clause |
@@ -62,7 +62,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-## github.com/colespringer/waxflow v0.0.0-20261111201239-c9d965942277
+## github.com/colespringer/waxflow v0.0.0-20261212132733-e22c81cf3373
 
 License: MIT (LICENSE)
 
@@ -557,7 +557,15 @@ Entries follow this format:
 > a second copy of the MPEG-1 filterbank beside codec/mp3's, kept separate so
 > the reference's arithmetic order is reproduced exactly and a shipped codec
 > stays untouched. The encoders in the same tarball (mpcenc, libmpcenc,
-> libmpcpsy) and mppenc 1.16 are LGPL and were never opened, and mpcchap, the
+> libmpcpsy) and mppenc 1.16 are LGPL. On 2026-12-07 parts of their sources
+> were opened, against ADR-0001: mppenc's mppenc.c, wave_in.c, encode_sv7.c,
+> bitstream.c and tags.c, mpcenc's mpcenc.c and wave_in.c, and libmpcenc's
+> bitstream.c, encode_sv7.c and libmpcenc.h (libmpcpsy was not), by the
+> analysis of what the tools write to a pipe and by the sessions writing and
+> reviewing container/mpc's readers of that output. No code of theirs is in
+> WaxFlow: container/mpc detects what the tools write, and the facts it relies
+> on are recorded from the tools' output alone, by a session that did not
+> open their sources, in docs/notes/musepack-encoder-output.md. mpcchap, the
 > chapter editor beside them, is GPL: `make mpc-tools` builds them as
 > test-time fixture generators only (mpcchap against `scripts/mpcchap`, our
 > stub of the libcuefile API its cue-sheet path links, since the tarball
@@ -594,7 +602,7 @@ Entries follow this format:
 > Tech 3341/3342; no source was ported.
 ```
 
-## github.com/colespringer/waxlabel v1.8.0
+## github.com/colespringer/waxlabel v1.13.1
 
 License: MIT (LICENSE)
 

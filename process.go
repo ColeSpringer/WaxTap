@@ -1,6 +1,7 @@
 package waxtap
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -112,13 +113,17 @@ func (c *Client) Process(ctx context.Context, req ProcessRequest) (res *Result, 
 	res.InputLoss = inputLossOf(pres.SourceLoss)
 
 	deliver := pres.OutputPath
-	measureOnly := deliver == ""
-	if measureOnly {
+	// The pipeline wrote nothing for a measure-only run, or for an input
+	// already in the container and codec the output asks for: either way the
+	// output is the input itself.
+	asIs := deliver == ""
+	res.Unchanged = asIs
+	if asIs {
 		deliver = req.Input
 	} else {
 		// A WaxFlow rewrite carries no tags, so restore the input's own embedded
 		// metadata onto the output before delivery (both sinks read deliver).
-		// Measure-only runs deliver the input itself and must not edit it. No
+		// An input delivered as it is carries its own and must not be edited. No
 		// re-encode and no cut means the output is a whole-file packet copy, the
 		// one case where own-audio tags still hold; under the Opus header gain
 		// the packets are a copy too, but the loudness the gain tags describe
@@ -136,11 +141,11 @@ func (c *Client) Process(ctx context.Context, req ProcessRequest) (res *Result, 
 	em.stage(StageFinalizing)
 	switch req.Output.kind {
 	case outputFile:
-		// Measure-only delivers the caller's own input, which must be copied and
-		// never moved, so it is settled before the shared publish.
+		// An input delivered as it is is the caller's own file, which must be
+		// copied and never moved, so it is settled before the shared publish.
 		var published string
 		var perr error
-		if measureOnly {
+		if asIs {
 			published, perr = copyFile(req.Input, req.Output.path, req.Output)
 		} else {
 			published, perr = publishProduced(deliver, staging, req.Output)
@@ -152,6 +157,13 @@ func (c *Client) Process(ctx context.Context, req ProcessRequest) (res *Result, 
 		// path is the publish's, not the request's.
 		res.OutputPath = published
 		res.OutputBytes = fileSize(published)
+		// A copy of the input is named as the caller asked: an .ogg delivered
+		// under .opus is an .opus file.
+		if asIs {
+			if ext := strings.TrimPrefix(filepath.Ext(published), "."); ext != "" {
+				res.OutputFormat.Extension = strings.ToLower(ext)
+			}
+		}
 	case outputWriter:
 		n, err := streamFileTo(req.Output.writer, deliver)
 		if err != nil {
@@ -227,7 +239,8 @@ func (c *Client) ProbeAudio(ctx context.Context, path string) (AudioProbe, error
 // already in the format they did name, asks this first and leaves the request
 // as named when the answer is no; Process then encodes it.
 func (c *Client) CanCopy(ctx context.Context, input, output string) (bool, error) {
-	return c.engine().CopyPlans(ctx, input, output)
+	ok, _, err := c.engine().CopyPlans(ctx, input, output)
+	return ok, err
 }
 
 // AlbumLoudnessResult reports a group loudness measurement plus per-track
@@ -571,12 +584,27 @@ func (c *Client) ProcessAlbum(ctx context.Context, tracks []AlbumTrack, target f
 
 	// The album takes the Opus header-gain path on the same terms a single
 	// file does: cap mode's one scalar, every member already Opus, staying
-	// Opus, with no bitrate asked for. A fold cannot arise here, since a fold
-	// needs an encode and every member would need the same one.
+	// Opus, with no bitrate asked for, and a packet copy the engine plans for
+	// every member (a chained stream declines one). A fold cannot arise here,
+	// since a fold needs an encode and every member would need the same one,
+	// and the same holds for a declined copy: the whole album encodes.
 	headerGain := ao.peakMode == PeakCap && codec == media.CodecOpus && spec.Bitrate == 0
-	for _, pr := range probes {
+	var copyDeclined string // the copy-decoded detail, when a member declined
+	for i, pr := range probes {
+		if !headerGain {
+			// Nothing planned the head (limit, a bit rate, another format), so
+			// a declined copy forces no encode the album was not running.
+			break
+		}
 		if pr.codec != "opus" {
 			headerGain = false
+			break
+		}
+		// A question that fails takes the copy, which reports the failure.
+		if ok, why, cerr := runner.CopyPlans(ctx, tracks[i].Input, tracks[i].Output); !ok && cerr == nil {
+			headerGain = false
+			copyDeclined = fmt.Sprintf("%s is already opus, but %s, so the album was re-encoded to opus: a second lossy generation; a lossless --format loses nothing further",
+				filepath.Base(tracks[i].Input), cmp.Or(why, "its packets cannot be copied into this container unchanged"))
 			break
 		}
 	}
@@ -604,6 +632,9 @@ func (c *Client) ProcessAlbum(ctx context.Context, tracks []AlbumTrack, target f
 	if adjustedRate > 0 {
 		em.warn(WarnBitrateAdjusted, fmt.Sprintf("the %s encoder cannot run at %d b/s; it encoded at %d b/s, the nearest rate it supports",
 			codec, spec.Bitrate, adjustedRate))
+	}
+	if copyDeclined != "" {
+		em.warn(WarnCopyDecoded, copyDeclined)
 	}
 	var fold albumFold
 	var levels albumLevels

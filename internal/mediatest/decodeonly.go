@@ -44,13 +44,11 @@ func MP3WAV() []byte { return slices.Clone(mp3WAV) }
 
 // The MP3-in-WAV fixture's shape: the fact chunk's count, which a probe
 // reports as an advisory length and a decode of the WAV delivers whole (no
-// trim applies inside the WAV); MP3WAVFrameSamples is what the same frames
-// report once copied out into a bare .mp3, whose own header states the
-// 529-sample decoder delay the WAV could not.
+// trim applies inside the WAV), as does a decode of the frames copied out
+// into a bare .mp3, which states no trim either.
 const (
-	MP3WAVRate               = 22050
-	MP3WAVSamples      int64 = 23616
-	MP3WAVFrameSamples int64 = 23087
+	MP3WAVRate          = 22050
+	MP3WAVSamples int64 = 23616
 )
 
 // losslessWMA is WaxFlow's WMA Lossless demuxer cell: 8114 samples of a

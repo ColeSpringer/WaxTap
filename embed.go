@@ -70,8 +70,8 @@ func (c *Client) embedMetadata(ctx context.Context, path, dest, targetExt string
 //   - a fragmented MP4 is flattened to progressive (WaxLabel refuses fragmented MP4);
 //   - when a picture is wanted but the container cannot hold one (WebM, the Matroska
 //     subset YouTube ships, carries tags but not cover art) and the delivered
-//     extension can carry a picture, the audio is remuxed to its codec's native
-//     container (Opus-in-WebM to Ogg-Opus), which can.
+//     extension names the codec's own container, the audio is remuxed there
+//     (Opus-in-WebM to Ogg-Opus), which can.
 func (c *Client) doEmbed(ctx context.Context, path, targetExt string, v *youtube.Video, o embedOptions) (remuxedTo, skipReason string, err error) {
 	// work is the file the edits run against; while it differs from path it is a
 	// scratch copy, so a mid-flight failure leaves the original untouched.
@@ -112,7 +112,7 @@ func (c *Client) doEmbed(ctx context.Context, path, targetExt string, v *youtube
 	caps := doc.Capabilities()
 
 	if o.thumbnail && caps.Pictures.Write == waxlabel.AccessNone {
-		if pictureCapableExt(targetExt) {
+		if fits, why := c.coverRemuxFits(ctx, work, targetExt); fits {
 			// Remux to the codec's native container (lossless) so the picture can be
 			// written and the delivered extension still matches the content. A remux
 			// or re-parse failure is fatal to the edit, not a silent skip.
@@ -130,17 +130,17 @@ func (c *Client) doEmbed(ctx context.Context, path, targetExt string, v *youtube
 			// longer exists. The MP4 flatten above is not one of these, since
 			// it stays in the same container family.
 			//
-			// targetExt is the answer, and it needs no probe to find: the
-			// remux runs only when pictureCapableExt(targetExt) holds, and
-			// that is precisely the test that the codec's native container is
-			// the one this extension names. It is also the extension the file
-			// is delivered under, so nothing here can name a file that is not
-			// on disk.
+			// targetExt is the answer: the remux runs only when
+			// coverRemuxFits found that the codec's native container is the
+			// one this extension names. It is also the extension the file is
+			// delivered under, so nothing here can name a file that is not on
+			// disk.
 			remuxedTo = strings.ToLower(strings.TrimPrefix(targetExt, "."))
 		} else {
-			// A remux would leave the content mismatched with the target extension
-			// (e.g. Ogg bytes in a .webm file). Skip the picture and report it.
-			skipReason = fmt.Sprintf("cover art cannot be written to a .%s file; deliver as .opus/.flac/.mp3/.m4a or pass --format to embed it", targetExt)
+			// A remux would leave the content mismatched with the target
+			// extension (Ogg bytes in a .webm, .m4a or .mp3 file). Skip the
+			// picture and report it.
+			skipReason = why
 		}
 	}
 
@@ -386,10 +386,21 @@ func joinSkip(prev, next string) string {
 
 // toWaxlabelChapters maps youtube chapters to waxlabel chapters. Both use
 // time.Duration and treat a zero End as "until the next chapter".
+//
+// The last chapter is left open. YouTube states no chapter ends: each runs
+// to the next, and youtube.Video.Chapters closes the last at the video's
+// length, a whole-second figure the audio does not end on. Written as
+// given, a later carry onto a format that stores starts alone reads a list
+// that stops short of the file and reports it downgraded. Open, each format
+// ends it at the file's own end (an ID3 CHAP takes the file's length, an MP4
+// chapter track the movie's, Matroska none).
 func toWaxlabelChapters(chs []youtube.Chapter) []waxlabel.Chapter {
 	out := make([]waxlabel.Chapter, len(chs))
 	for i, ch := range chs {
 		out[i] = waxlabel.Chapter{Start: ch.Start, End: ch.End, Title: ch.Title}
+	}
+	if n := len(out); n > 0 {
+		out[n-1].End = 0
 	}
 	return out
 }
@@ -434,40 +445,31 @@ func isMP4Ext(path string) bool {
 	return false
 }
 
-// pictureCapableExt reports the extensions that must not be remuxed into another
-// container to gain cover art. WebM is the case that matters: the Matroska subset
-// YouTube ships has no Attachments, and remuxing to Ogg would leave the bytes
-// misnamed. Raw ADTS is the same. WAV and AIFF are kept as a floor but never
-// reached, since WaxLabel writes pictures into both and the caller only consults
-// this function when Pictures.Write is AccessNone.
-//
-// An empty extension (a stream sink) counts as capable: there is no filename to
-// misname, so the remux is safe.
-func pictureCapableExt(ext string) bool {
-	ext = strings.ToLower(ext)
-	if media.IsWAVExt(ext) || media.IsAIFFExt(ext) {
-		// All of PCM's spellings answer alike, so a keep-source delivery
-		// under .wave is judged as one under .wav is.
-		return false
+// coverRemuxFits reports whether remuxing the file at work into its codec's own
+// container, the one copy that gains a WebM source a picture, leaves it in the
+// container targetExt names, and why not when it does not. A keep-source
+// download can put a WebM stream under any name, and the copy must not leave
+// Ogg bytes under .m4a, .mp3 or .flac. An empty targetExt (a stream sink)
+// names no file to misname.
+func (c *Client) coverRemuxFits(ctx context.Context, work, targetExt string) (bool, string) {
+	ext := strings.ToLower(strings.TrimPrefix(targetExt, "."))
+	if ext == "" {
+		return true, ""
 	}
-	switch ext {
-	case "webm", "aac":
-		return false
-	case "wv", "ape", "mka", "mkv":
-		// This switch is keyed on the DELIVERED extension, not the work file's
-		// format: a keep-source download can put Opus-in-WebM bytes under any
-		// of these names, and the remux would leave Ogg bytes misnamed. A
-		// genuine WavPack, APE, or Matroska file never consults this function
-		// (its Pictures.Write is not AccessNone), so these entries exist for
-		// the mismatched keep-source deliveries only.
-		return false
+	pr, err := c.engine().Probe(ctx, work)
+	if err != nil {
+		return false, fmt.Sprintf("cover art cannot be written to a .%s file: %v", ext, err)
 	}
-	if _, decodeOnly := media.DecodeOnlyContainer(ext); decodeOnly {
-		// The same mismatch under a name WaxTap only reads, and nothing could be
-		// written under it in any case.
-		return false
+	a, _ := pr.AudioStream()
+	native, ok := media.NativeExt(a.CodecName)
+	if ok && media.SameContainer(native, ext) {
+		return true, ""
 	}
-	return true
+	if !ok {
+		return false, fmt.Sprintf("cover art cannot be written to a .%s file holding %s audio; pass --format to embed it", ext, a.CodecName)
+	}
+	return false, fmt.Sprintf("cover art cannot be written to a .%s file holding the %s stream as delivered; name the output .%s, or pass --format to embed it",
+		ext, a.CodecName, native)
 }
 
 // remuxedFormat reports f as the file a remux left behind: ext is the

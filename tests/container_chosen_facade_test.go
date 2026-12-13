@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"os"
@@ -136,5 +137,65 @@ func TestFacade_ContainerChosenKeepsTheDeliveredCodec(t *testing.T) {
 	mp3 := download("out.mp3", waxtap.TranscodeSpec{Format: waxtap.FormatMP3})
 	if !mp3.Transcoded || warned(mp3.Warnings) {
 		t.Errorf("Transcoded = %v warnings %v, want a named encode with no implicit-lossy", mp3.Transcoded, mp3.Warnings)
+	}
+
+}
+
+// A name for the delivery's own container is the delivery itself: the
+// container keeps the codec and nothing is rewritten, so the file is the
+// bytes YouTube served, however the format was asked for. The delivery is
+// ffmpeg's WebM, whose bytes WaxFlow's muxer would not reproduce, so a
+// remux shows; one into .mka, another container, is that remux.
+func TestFacade_ANameForTheDeliveredContainerKeepsItsBytes(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	body := mediatest.FFmpegOpusWebM()
+	umpBody := fSabrHappyBody(body[:len(body)/2], body[len(body)/2:])
+	rt := roundTripFn(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/v1/player"):
+			if r.Header.Get("X-Youtube-Client-Name") == "1" {
+				return resp(http.StatusOK, []byte(sabrPlayerJSON)), nil
+			}
+			return resp(http.StatusOK, []byte(errorPlayerJSON)), nil
+		case strings.Contains(r.URL.Path, "/videoplayback"):
+			return resp(http.StatusOK, umpBody), nil
+		default:
+			return resp(http.StatusNotFound, nil), nil
+		}
+	})
+	c, err := waxtap.New(waxtap.Options{HTTPClient: &http.Client{Transport: rt}, POTokenProvider: fProvider{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	download := func(name string, ts waxtap.TranscodeSpec) (*waxtap.Result, []byte) {
+		t.Helper()
+		out := filepath.Join(dir, name)
+		_ = os.Remove(out)
+		res, derr := c.Download(ctx, waxtap.Request{
+			URL:         "dummyVideo0",
+			ProcessSpec: waxtap.ProcessSpec{Output: waxtap.ToFile(out), Transcode: &ts},
+		})
+		if derr != nil {
+			t.Fatalf("download to %s: %v", name, derr)
+		}
+		got, err := os.ReadFile(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res, got
+	}
+	for _, ts := range []waxtap.TranscodeSpec{
+		{Format: waxtap.FormatOpus, FromContainer: true},
+		{Format: waxtap.FormatOpus},
+	} {
+		res, got := download("same.webm", ts)
+		if res.Transcoded || !bytes.Equal(got, body) || res.OutputBytes != res.SourceBytes || res.OutputFormat.Extension != "webm" {
+			t.Errorf("%+v: Transcoded = %v, %d bytes of the %d served (equal %v), OutputFormat %+v; want the delivery untouched",
+				ts, res.Transcoded, len(got), len(body), bytes.Equal(got, body), res.OutputFormat)
+		}
+	}
+	if res, got := download("other.mka", waxtap.TranscodeSpec{Format: waxtap.FormatOpus, FromContainer: true}); res.Transcoded || bytes.Equal(got, body) {
+		t.Errorf("into .mka: Transcoded = %v, bytes equal %v; want a remux, which rewrites the container", res.Transcoded, bytes.Equal(got, body))
 	}
 }

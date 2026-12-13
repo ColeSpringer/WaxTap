@@ -168,19 +168,67 @@ func TestDoEmbedWritesCoverArtIntoWavPack(t *testing.T) {
 	}
 }
 
-// TestPictureCapableExt pins the delivered-extension gate. The false rows are
-// the names a keep-source download can put mismatched bytes under, where the
-// cover-art remux to the codec's native container would misname the result.
-func TestPictureCapableExt(t *testing.T) {
-	exts := append([]string{"webm", "aac", "wav", "aiff", "wv", "ape", "mka", "mkv"}, media.DecodeOnlyExts()...)
-	for _, ext := range exts {
-		if pictureCapableExt(ext) {
-			t.Errorf("pictureCapableExt(%q) = true, want false", ext)
+// A cover-art request on a WebM stream, which holds no picture, remuxes it
+// into its codec's own container only when that is the container the
+// delivered name says: an Opus stream under .opus or .ogg. Under any other
+// name the copy would leave Ogg bytes misnamed (a keep-source download can
+// put a WebM stream under .m4a, .mp3 or .flac), so the picture is skipped
+// with the reason and the name the stream fits, and the file is left as it
+// was.
+func TestDoEmbedRemuxesForThePictureOnlyIntoTheNamedContainer(t *testing.T) {
+	ctx := context.Background()
+	sent := mediatest.PNGBytes(mediatest.SolidCover(320, 180, color.RGBA{B: 200, A: 255}))
+	c, v := coverServer(t, sent)
+	wav := writeWAVFixture(t)
+	for _, tc := range []struct {
+		ext   string
+		remux bool
+	}{
+		{"opus", true}, {"ogg", true}, {"m4a", false}, {"mp3", false}, {"flac", false}, {"webm", false},
+	} {
+		t.Run(tc.ext, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "in.webm")
+			if _, err := c.engine().Transcode(ctx, wav, path, media.Spec{Codec: media.CodecOpus}); err != nil {
+				t.Fatalf("synth webm: %v", err)
+			}
+			to, skip, err := c.doEmbed(ctx, path, tc.ext, v, embedOptions{thumbnail: true})
+			if err != nil {
+				t.Fatalf("doEmbed: %v", err)
+			}
+			container := mustProbeFile(t, c, path).Format.Container
+			if tc.remux {
+				if skip != "" || to != tc.ext || container != "ogg" {
+					t.Errorf("remuxedTo %q, skip %q, container %q; want the picture written in Ogg, delivered as .%s", to, skip, container, tc.ext)
+				}
+				return
+			}
+			if to != "" || container == "ogg" {
+				t.Errorf("remuxedTo %q, container %q; want the file left as delivered", to, container)
+			}
+			if !strings.Contains(skip, "."+tc.ext) || !strings.Contains(skip, ".opus") {
+				t.Errorf("skipReason = %q, want the name asked for and the one the stream fits", skip)
+			}
+		})
+	}
+}
+
+func TestNativeExtAndSameContainer(t *testing.T) {
+	for codec, want := range map[string]string{"opus": "opus", "vorbis": "ogg", "flac": "flac", "mp3": "mp3"} {
+		if got, ok := media.NativeExt(codec); !ok || got != want {
+			t.Errorf("NativeExt(%q) = %q, %v; want %q", codec, got, ok, want)
 		}
 	}
-	for _, ext := range []string{"", "opus", "ogg", "flac", "mp3", "m4a"} {
-		if !pictureCapableExt(ext) {
-			t.Errorf("pictureCapableExt(%q) = false, want true", ext)
+	if _, ok := media.NativeExt("wma"); ok {
+		t.Error("NativeExt(wma) found a row, want none: WaxFlow writes no WMA")
+	}
+	for _, p := range [][2]string{{"opus", "ogg"}, {"OGG", "oga"}, {"m4a", "mp4"}, {"m4b", "M4A"}, {"mka", "mkv"}} {
+		if !media.SameContainer(p[0], p[1]) {
+			t.Errorf("SameContainer(%q, %q) = false", p[0], p[1])
+		}
+	}
+	for _, p := range [][2]string{{"opus", "m4a"}, {"webm", "mka"}, {"mp3", "m4a"}} {
+		if media.SameContainer(p[0], p[1]) {
+			t.Errorf("SameContainer(%q, %q) = true", p[0], p[1])
 		}
 	}
 }
@@ -388,4 +436,109 @@ func mustProbeFile(t *testing.T, c *Client, path string) media.ProbeResult {
 		t.Fatalf("probe %s: %v", filepath.Base(path), err)
 	}
 	return pr
+}
+
+// fractionalMP3 writes an MP3 of a 2.4 s tone: a length that is no whole
+// second, as a real track's is, where YouTube states the video's length in
+// whole seconds.
+func fractionalMP3(t *testing.T, c *Client, dir string) string {
+	t.Helper()
+	wav := filepath.Join(dir, "tone.wav")
+	if err := os.WriteFile(wav, mediatest.SegmentedWAV(2, 44100, mediatest.Segment{Seconds: 2.4, FreqHz: 440}), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "in.mp3")
+	if _, err := c.Process(context.Background(), ProcessRequest{Input: wav, ProcessSpec: ProcessSpec{Output: ToFile(out), Transcode: &TranscodeSpec{Format: FormatMP3}}}); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// YouTube states no chapter ends; youtube.Video.Chapters closes the last at
+// the video's whole-second length, short of the audio. The embed leaves it
+// open, so the file's own format ends it where the file ends (an ID3 CHAP
+// takes the file's length), and a later carry onto a format that stores
+// starts alone has nothing to report.
+func TestDoEmbedEndsTheLastChapterWithTheFile(t *testing.T) {
+	ctx := context.Background()
+	c := newOfflineClient(t)
+	dir := t.TempDir()
+	mp3 := fractionalMP3(t, c, dir)
+	v := &youtube.Video{
+		Title:    "Fixture Track",
+		Duration: 2 * time.Second,
+		Chapters: []youtube.Chapter{
+			{Start: 0, End: time.Second, Title: "One"},
+			{Start: time.Second, End: 2 * time.Second, Title: "Two"},
+		},
+	}
+	if _, _, err := c.doEmbed(ctx, mp3, "mp3", v, embedOptions{metadata: true}); err != nil {
+		t.Fatalf("doEmbed: %v", err)
+	}
+	doc, err := waxlabel.ParseFile(ctx, mp3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chs, length := doc.Chapters(), doc.Properties().Duration()
+	if len(chs) != 2 || chs[1].End < length.Truncate(time.Millisecond) {
+		t.Errorf("chapters %+v in a %v file, want the last to end with the file", chs, length)
+	}
+
+	res, err := c.Process(ctx, ProcessRequest{Input: mp3, ProcessSpec: ProcessSpec{Output: ToFile(filepath.Join(dir, "out.flac")), Transcode: &TranscodeSpec{Format: FormatFLAC}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasWarning(res, WarnTagCarry) {
+		t.Errorf("the carry warned: %+v", res.Warnings)
+	}
+}
+
+// A file an earlier WaxTap embedded closes its last chapter at the video's
+// whole-second length, under a second short of the audio. The carry reads
+// that end as the end of the file, as WaxLabel reads one at or past it, so
+// neither a transcode nor a cut onto a format that stores starts alone
+// reports the list stopped short.
+func TestCarryTagsReadsAWholeSecondLastEndAsTheFilesEnd(t *testing.T) {
+	ctx := context.Background()
+	c := newOfflineClient(t)
+	dir := t.TempDir()
+	mp3 := fractionalMP3(t, c, dir)
+	doc, err := waxlabel.ParseFile(ctx, mp3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := doc.Edit().SetChapters(
+		waxlabel.Chapter{Start: 0, End: time.Second, Title: "One"},
+		waxlabel.Chapter{Start: time.Second, End: 2 * time.Second, Title: "Two"},
+	).Prepare()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := plan.Execute(ctx, waxlabel.SaveBack()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := waxlabel.ParseFile(ctx, mp3); got.Chapters()[1].End != 2*time.Second {
+		t.Fatalf("fixture chapters %+v, want the last closed at 2 s", got.Chapters())
+	}
+
+	for _, tc := range []struct {
+		name string
+		cut  *CutSpec
+	}{
+		{"transcode", nil},
+		{"cut", &CutSpec{Ranges: []TimeRange{{Start: 200 * time.Millisecond, End: 400 * time.Millisecond}}}},
+	} {
+		res, err := c.Process(ctx, ProcessRequest{Input: mp3, ProcessSpec: ProcessSpec{
+			Output: ToFile(filepath.Join(dir, tc.name+".flac")), Transcode: &TranscodeSpec{Format: FormatFLAC}, Cut: tc.cut,
+		}})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if hasWarning(res, WarnTagCarry) {
+			t.Errorf("%s warned: %+v", tc.name, res.Warnings)
+		}
+		if it := carryItem(t, res.TagCarry, CarryChapters, ""); it.Disposition != DispositionCarried || it.Count != 2 {
+			t.Errorf("%s TagCarry chapters = %+v, want 2 carried", tc.name, it)
+		}
+	}
 }

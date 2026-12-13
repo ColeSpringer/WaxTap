@@ -85,8 +85,9 @@ const (
 	KeepNone Keep = iota
 	// KeepCodec: Codec is a codec to deliver, so a source already in it
 	// (media.SourceMatches) is kept: a copy when nothing else needs the
-	// encoder, Codec's encoder when Bitrate, BitDepth, a fold, a loudness
-	// apply, an accurate cut, or a crossfade does.
+	// encoder (none at all when the input already is the output, keptAsIs:
+	// it is delivered unchanged), Codec's encoder when Bitrate, BitDepth, a
+	// fold, a loudness apply, an accurate cut, or a crossfade does.
 	KeepCodec
 	// KeepContainer: Codec is the output container's usual encoder, chosen
 	// because the caller named an extension and could not see the source (a
@@ -131,6 +132,13 @@ type Spec struct {
 	// probed; the zero value keeps nothing, so Codec is an encoder to run.
 	Keep Keep
 
+	// InputAudioOnly says the input holds audio and nothing else, as a
+	// delivery of the audio format WaxTap selected does. A local file cannot
+	// say: WaxFlow reads a file's audio tracks alone, so a video track in a
+	// WebM or MKV goes unseen, and the keep rule hands a local Matroska file
+	// over as it is only through a copy, which drops such a track (keptAsIs).
+	InputAudioOnly bool
+
 	// Loudness controls measurement/normalization. Nil means no loudness work.
 	Loudness *Loudness
 }
@@ -141,6 +149,10 @@ type Result struct {
 	// pass ran (a measure-only or no-op spec). With "" the caller delivers the
 	// input unchanged.
 	OutputPath string
+	// Unchanged says the keep rule found the input already is the output (its
+	// codec kept, in the container the output names): nothing was written, the
+	// caller delivers the input as it is, and OutputProbe is the input's.
+	Unchanged bool
 
 	// SourceCodec is the probed input audio codec (for example "opus", "aac"),
 	// so a caller can report the source format without re-probing.
@@ -211,7 +223,15 @@ type Result struct {
 	// instead (media.CopyDecline); NotDeclined when the copy ran, or when
 	// the spec named an encode and no copy was in question. The fallback's
 	// encoder is OutputCodec.
-	CutDeclined      media.CopyDecline
+	CutDeclined media.CopyDecline
+	// CopyDeclined says the source was already in the codec the spec named
+	// (KeepCodec or KeepContainer) and the engine declined the copy that
+	// delivers such a match, or the copy an Opus header gain rides on, so
+	// the named encoder ran instead.
+	// CopyDeclinedWhy names the cause, as a clause, when WaxTap can (a
+	// chained stream, a Vorbis front trim into Ogg); "" otherwise.
+	CopyDeclined     bool
+	CopyDeclinedWhy  string
 	Transcoded       bool        // a re-encode ran (not a container copy)
 	OutputCodec      media.Codec // codec written to OutputPath
 	LoudnessMeasured bool        // input loudness was measured
@@ -453,13 +473,6 @@ func Run(ctx context.Context, r *media.Runner, input, output string, spec Spec, 
 		switch {
 		case !kept:
 			spec.Codec = c
-		case c == media.CodecWAV || c == media.CodecAIFF:
-			// The target carries the source, but the source is PCM, whose
-			// sample layout belongs to its container: the packets cannot
-			// move unchanged (media.Runner.remux declines every PCM copy,
-			// remuxDeclined). The family row is an encode, and a PCM encode
-			// is bit exact, so nothing is lost by taking it.
-			spec.Codec = c
 		case (spec.Bitrate > 0 && media.TakesBitRate(c)) || (spec.BitDepth > 0 && c.IsLossless()) || apply || fold > 0:
 			// Only a knob the family encoder honours forces the encode: a
 			// bit depth on Opus or a bit rate on FLAC is ignored by that
@@ -474,12 +487,31 @@ func Run(ctx context.Context, r *media.Runner, input, output string, spec Spec, 
 		case namedDecode:
 			// A copy cut would honour neither, and Render never learns the mode.
 			spec.Codec = c
-		case !effectiveCut && !copyPlans(ctx, r, input, output):
+		case !effectiveCut && keptAsIs(probe.Format.Container, input, output, spec.InputAudioOnly):
+			// The input already is the output: its codec is kept and it is in
+			// the container the output names, so a copy would rewrite that
+			// container for nothing, and a download stays the bytes it
+			// arrived as. Asked ahead of the copy's plan, which a stream it
+			// declines (a chained Ogg rip) need not meet: nothing is copied.
+			// The no-op return below leaves the caller to deliver the input.
+			spec.Codec = media.CodecCopy
+			spec.Bitrate, spec.BitDepth = 0, 0
+			transcoding = false
+			res.Unchanged, res.OutputProbe = true, &probe
+		case c == media.CodecWAV || c == media.CodecAIFF:
+			// The target carries the source, but the source is PCM, whose
+			// sample layout belongs to its container: the packets cannot
+			// move unchanged (media.Runner.remux declines every PCM copy,
+			// remuxDeclined). The family row is an encode, and a PCM encode
+			// is bit exact, so nothing is lost by taking it.
+			spec.Codec = c
+		case !effectiveCut && !copyPlansFor(ctx, r, input, output, &res):
 			// The engine would decline this copy for the stream's own shape
 			// (a Vorbis stream that starts before time zero cannot go into
-			// Ogg unchanged). The caller named a codec, not a copy, so the
-			// encoder they named delivers it. A cut asks its own plan and
-			// falls back the same way (keptNamed).
+			// Ogg unchanged, a chained stream into anything). The caller
+			// named a codec, not a copy, so the encoder they named delivers
+			// it, and the result says the match was not copied. A cut asks
+			// its own plan and falls back the same way (keptNamed).
 			spec.Codec = c
 		default:
 			if spec.Keep == KeepCodec {
@@ -621,8 +653,19 @@ func Run(ctx context.Context, r *media.Runner, input, output string, spec Spec, 
 	// deliver. Such a source takes the encode path, which really does fold.
 	// It has no fixture here: WaxFlow's Opus encoder folds every wide source,
 	// so a surround Opus file can only come from another tool.
+	//
+	// The head rides a packet copy, so the engine has to plan one: a chained
+	// stream (a radio rip, each link opening with its own head) is one it
+	// declines, and such a source takes the encode path, as any declined copy
+	// of a named codec does.
 	headerGain := apply && !spec.Loudness.PeakLimit && !effectiveCut && fold == 0 && srcChannels <= 2 &&
 		res.SourceCodec == "opus" && spec.Codec == media.CodecOpus && spec.Bitrate == 0
+	if headerGain {
+		// A declined copy is recorded as the keep rule records one: the
+		// encode that follows costs the generation the head would have
+		// saved, and the result says so (copy-decoded).
+		headerGain = copyPlansFor(ctx, r, input, output, &res)
+	}
 
 	// Ask WaxFlow what the encode really delivers, once, for the two questions
 	// that need it: the width a measurement has to fold to, and the rate the
@@ -944,12 +987,21 @@ func writeHeaderGain(ctx context.Context, r *media.Runner, input, output string,
 }
 
 // copyPlans asks the engine whether it would packet-copy input into output's
-// container. A question that fails is answered yes: the copy then runs and
-// reports the failure as its own, where a no here would hide it behind an
-// encode.
-func copyPlans(ctx context.Context, r *media.Runner, input, output string) bool {
-	ok, err := r.CopyPlans(ctx, input, output)
-	return ok || err != nil
+// container, and why not when it declines and WaxTap can name the cause. A
+// question that fails is answered yes: the copy then runs and reports the
+// failure as its own, where a no here would hide it behind an encode.
+func copyPlans(ctx context.Context, r *media.Runner, input, output string) (ok bool, why string) {
+	ok, why, err := r.CopyPlans(ctx, input, output)
+	return ok || err != nil, why
+}
+
+// copyPlansFor is copyPlans for the keep rule, recording a decline on res.
+func copyPlansFor(ctx context.Context, r *media.Runner, input, output string, res *Result) bool {
+	ok, why := copyPlans(ctx, r, input, output)
+	if !ok {
+		res.CopyDeclined, res.CopyDeclinedWhy = true, why
+	}
+	return ok
 }
 
 // mergeSourceWarnings appends the damage a write's read found to the probe's
@@ -1146,6 +1198,28 @@ func sourceCodecLabel(name string) string {
 // the path has none.
 func containerExt(output string) string {
 	return strings.ToLower(strings.TrimPrefix(filepath.Ext(output), "."))
+}
+
+// keptAsIs reports whether an input whose codec the keep rule keeps already
+// is the output, so a copy would rewrite its container for nothing:
+// container, the input's as its probe names it (not as its name says: WebM
+// bytes under .opus are no Ogg file), is the one the output's name says. An
+// MP4 never is: a copy writes it flat and audio alone, where YouTube's is
+// fragmented DASH, which players and taggers refuse, and a local one may
+// carry video WaxFlow does not read. Matroska is only when audioOnly (a
+// delivery) and under the spelling it has, since a local WebM or MKV may
+// carry video too.
+func keptAsIs(container, input, output string, audioOnly bool) bool {
+	out := containerExt(output)
+	switch container {
+	case "", "mp4":
+		return false
+	case "mka":
+		if !audioOnly || !media.SameContainer(containerExt(input), out) {
+			return false
+		}
+	}
+	return media.ProbedContainerNamed(container, out)
 }
 
 // formatRanges renders removal ranges as "start-end" pairs for an error message.

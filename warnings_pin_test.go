@@ -10,7 +10,7 @@ import (
 // it, which is what catches a constant added without a String arm: the walk
 // below stops at the first code that spells "unknown", so a missing arm shows
 // up here as a short count rather than as a warning nobody can match on.
-const knownWarningCodes = 28
+const knownWarningCodes = 29
 
 // The codes are a closed vocabulary: each spells itself, no two spell the
 // same thing, and docs/warnings-and-notes.md documents every one. A consumer

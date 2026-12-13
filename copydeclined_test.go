@@ -1,11 +1,14 @@
 package waxtap
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/colespringer/waxtap/v3/internal/mediatest"
 )
@@ -43,11 +46,13 @@ func frontTrimmedVorbis(t *testing.T, c *Client, dir string) string {
 }
 
 // A request for the format a source is already in is delivered as a packet
-// copy, which nobody asked for by name. Where the engine would decline that
-// copy, the encoder the request did name delivers it: the front trim is
-// applied by the decode, so the output holds exactly the audio the stream
-// plays. An explicit copy of the same file is still refused, and a container
-// that states the trim still gets the packets.
+// copy, which nobody asked for by name, or, in the container the output
+// names, as the file itself. A Vorbis stream that starts before time zero is
+// one no copy into Ogg takes: under an Ogg name it is the output already and
+// is handed over whole; from Matroska into Ogg the engine declines the copy,
+// so the encoder the request named delivers it, the trim applied by the
+// decode, and says why. An explicit copy into Ogg is refused, and Matroska,
+// which states the trim, takes the packets.
 func TestProcessEncodesWhereAKeptCopyDeclines(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -64,39 +69,125 @@ func TestProcessEncodesWhereAKeptCopyDeclines(t *testing.T) {
 	if ok, err := c.CanCopy(ctx, in, filepath.Join(dir, "x.mka")); err != nil || !ok {
 		t.Errorf("CanCopy into Matroska = %v, %v; want true", ok, err)
 	}
+	process := func(input, out string, f TranscodeFormat) (*Result, error) {
+		return c.Process(ctx, ProcessRequest{Input: input, ProcessSpec: ProcessSpec{Output: ToFile(filepath.Join(dir, out)), Transcode: &TranscodeSpec{Format: f}}})
+	}
 
-	named := filepath.Join(dir, "named.ogg")
-	res, err := c.Process(ctx, ProcessRequest{
-		Input:       in,
-		ProcessSpec: ProcessSpec{Output: ToFile(named), Transcode: &TranscodeSpec{Format: FormatVorbis}},
-	})
+	same, err := process(in, "named.ogg", FormatVorbis)
 	if err != nil {
-		t.Fatalf("a named vorbis into Ogg: %v, want the encoder the request named", err)
+		t.Fatalf("a named vorbis into Ogg: %v", err)
+	}
+	whole, _ := os.ReadFile(in)
+	if got, _ := os.ReadFile(filepath.Join(dir, "named.ogg")); same.Transcoded || !same.Unchanged || !bytes.Equal(got, whole) || hasWarning(same, WarnCopyDecoded) {
+		t.Errorf("Transcoded = %v, Unchanged = %v, bytes equal %v, warnings %v; want the Ogg handed over whole",
+			same.Transcoded, same.Unchanged, bytes.Equal(got, whole), same.Warnings)
+	}
+
+	if _, err := process(in, "copy.ogg", FormatCopy); !errors.Is(err, ErrIncompatibleSpec) {
+		t.Errorf("an explicit copy into Ogg = %v, want ErrIncompatibleSpec", err)
+	}
+
+	kept, err := process(in, "named.mka", FormatVorbis)
+	if err != nil {
+		t.Fatalf("a named vorbis into Matroska: %v", err)
+	}
+	if kept.Transcoded || hasWarning(kept, WarnCopyDecoded) {
+		t.Errorf("Transcoded = %v, warnings %v into Matroska, which states the trim and takes the copy", kept.Transcoded, kept.Warnings)
+	}
+
+	res, err := process(filepath.Join(dir, "named.mka"), "back.ogg", FormatVorbis)
+	if err != nil {
+		t.Fatalf("a named vorbis from Matroska into Ogg: %v, want the encoder the request named", err)
 	}
 	if !res.Transcoded {
 		t.Error("Transcoded = false; the copy the engine declines cannot have been taken")
 	}
-	if out, _ := mustProbeFile(t, c, named).AudioStream(); out.CodecName != "vorbis" || out.Delay != 0 || out.Samples != src.Samples {
+	if d := warningDetail(res, WarnCopyDecoded); !strings.Contains(d, "before time zero") || !strings.Contains(d, "second lossy generation") {
+		t.Errorf("copy-decoded = %q, want it naming the front trim and the generation", d)
+	}
+	if out, _ := mustProbeFile(t, c, filepath.Join(dir, "back.ogg")).AudioStream(); out.CodecName != "vorbis" || out.Delay != 0 || out.Samples != src.Samples {
 		t.Errorf("output = %s, %d samples after a %d-sample trim; want vorbis holding the %d the source plays, from time zero",
 			out.CodecName, out.Samples, out.Delay, src.Samples)
 	}
+}
 
-	_, err = c.Process(ctx, ProcessRequest{
-		Input:       in,
-		ProcessSpec: ProcessSpec{Output: ToFile(filepath.Join(dir, "copy.ogg")), Transcode: &TranscodeSpec{Format: FormatCopy}},
-	})
-	if !errors.Is(err, ErrIncompatibleSpec) {
-		t.Errorf("an explicit copy into Ogg = %v, want ErrIncompatibleSpec", err)
+// A chained stream, as a recording of an Icecast stream is, is one no packet
+// copy carries: each link opens with its own headers. Under an Ogg name the
+// rip already is the output and is handed over whole, every link with it; a
+// request for its format in another container encodes it and says why; an
+// explicit copy is refused naming the cause; a smart cut decodes and says the
+// same; and a lossless format, which loses nothing further, says nothing.
+func TestProcessChainedStreamSaysWhyItEncoded(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	c := newOfflineClient(t)
+	in := filepath.Join(dir, "rip.opus")
+	if err := os.WriteFile(in, mediatest.ChainedOpus(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	process := func(name string, spec ProcessSpec) (*Result, error) {
+		spec.Output = ToFile(filepath.Join(dir, name))
+		return c.Process(ctx, ProcessRequest{Input: in, ProcessSpec: spec})
 	}
 
-	kept, err := c.Process(ctx, ProcessRequest{
-		Input:       in,
-		ProcessSpec: ProcessSpec{Output: ToFile(filepath.Join(dir, "named.mka")), Transcode: &TranscodeSpec{Format: FormatVorbis}},
-	})
+	res, err := process("named.opus", ProcessSpec{Transcode: &TranscodeSpec{Format: FormatOpus}})
 	if err != nil {
-		t.Fatalf("a named vorbis into Matroska: %v", err)
+		t.Fatal(err)
 	}
-	if kept.Transcoded {
-		t.Error("Transcoded = true into Matroska, which states the trim and takes the copy")
+	if got, _ := os.ReadFile(res.OutputPath); res.Transcoded || !res.Unchanged || !bytes.Equal(got, mediatest.ChainedOpus()) || hasWarning(res, WarnCopyDecoded) {
+		t.Errorf("Transcoded = %v, Unchanged = %v, warnings %v; want the rip handed over whole", res.Transcoded, res.Unchanged, res.Warnings)
+	}
+
+	res, err = process("named.mka", ProcessSpec{Transcode: &TranscodeSpec{Format: FormatOpus}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := warningDetail(res, WarnCopyDecoded); !res.Transcoded || !strings.Contains(d, "already opus") || !strings.Contains(d, "chained stream") {
+		t.Errorf("Transcoded = %v, copy-decoded %q; want an encode that names the chained stream", res.Transcoded, d)
+	}
+	if out, _ := mustProbeFile(t, c, res.OutputPath).AudioStream(); out.Samples != mediatest.ChainedOpusSamples {
+		t.Errorf("output holds %d samples, want every link's %d", out.Samples, mediatest.ChainedOpusSamples)
+	}
+
+	_, err = process("copy.opus", ProcessSpec{Transcode: &TranscodeSpec{Format: FormatCopy}})
+	if !errors.Is(err, ErrIncompatibleSpec) || !strings.Contains(err.Error(), "chained stream") {
+		t.Errorf("an explicit copy = %v, want ErrIncompatibleSpec naming the chained stream", err)
+	}
+
+	res, err = process("cut.opus", ProcessSpec{Cut: &CutSpec{Ranges: []TimeRange{{Start: 0, End: 100 * time.Millisecond}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := warningDetail(res, WarnCutDecoded); !strings.Contains(d, "chained stream") {
+		t.Errorf("cut-decoded = %q, want it naming the chained stream", d)
+	}
+
+	res, err = process("lossless.flac", ProcessSpec{Transcode: &TranscodeSpec{Format: FormatFLAC}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasWarning(res, WarnCopyDecoded) {
+		t.Errorf("a FLAC encode warned copy-decoded: %v", res.Warnings)
+	}
+}
+
+// A file handed over as it is reports itself as the output it became: the
+// name it was delivered under and what its probe says, not the input's
+// extension and zeros.
+func TestProcessHandedOverAsItIsReportsTheOutput(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	c := newOfflineClient(t)
+	in := opusFixture(t, c, dir, "in")
+	res, err := c.Process(ctx, ProcessRequest{Input: in, ProcessSpec: ProcessSpec{
+		Output: ToFile(filepath.Join(dir, "out.ogg")), Transcode: &TranscodeSpec{Format: FormatOpus},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := res.OutputFormat
+	if !res.Unchanged || res.Transcoded || f.Extension != "ogg" || f.SampleRate != 48000 || f.Channels != 2 || f.Duration <= 0 {
+		t.Errorf("Unchanged = %v, Transcoded = %v, OutputFormat = %+v; want the .ogg it is, at 48 kHz stereo with a length",
+			res.Unchanged, res.Transcoded, f)
 	}
 }

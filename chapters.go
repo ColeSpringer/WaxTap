@@ -57,12 +57,42 @@ func appliedCutFrom(pres pipeline.Result) *appliedCut {
 // remapSyncedLyrics applies to a line: dropped when the cut took its instant,
 // otherwise shifted with the audio around it.
 func remapChapters(chs []waxlabel.Chapter, cut *appliedCut) []waxlabel.Chapter {
+	return remapChaptersOn(chs, cut, chapterDest{})
+}
+
+// chapterDest is what a carry's destination asks of the chapters a cut
+// remaps for it. The zero value asks nothing.
+type chapterDest struct {
+	// step is the step the destination counts chapter times in. A cut's
+	// shift is its own arithmetic, and a packet copy's joins sit on the
+	// codec's grid (an AAC frame is 1024/44100 s), so a mapped time keeps
+	// the precision its source time was stated in rather than reaching
+	// WaxLabel a few nanoseconds off it, graded as a time the format cannot
+	// store: a whole millisecond, which every format holds exactly (an MP4
+	// chapter track's 90 kHz clock included), or else the destination's
+	// step. A finer source time keeps its precision, and its real rounding
+	// is still reported.
+	step time.Duration
+	// srcEnd is the source's length (0 for none). A last chapter that runs
+	// to the end of the file is opened (End zero) for the output to end at
+	// its own end, as WaxLabel's transfer opens one for a destination
+	// shorter than its source. Kept, its End is a time the format may store
+	// only on its own clock (an MP4 chapter track) or not at all (Vorbis
+	// comments), and the carry would grade the list stored with another end.
+	srcEnd time.Duration
+}
+
+// remapChaptersOn is remapChapters for a carry onto a destination dst
+// describes.
+func remapChaptersOn(chs []waxlabel.Chapter, cut *appliedCut, dst chapterDest) []waxlabel.Chapter {
 	// Sort a copy by start first: until-next resolution reads the following
 	// chapter, and containers do not promise file order is timeline order. An
 	// out-of-order list would resolve inverted spans and drop live chapters.
 	chs = slices.Clone(chs)
 	slices.SortStableFunc(chs, func(a, b waxlabel.Chapter) int { return cmp.Compare(a.Start, b.Start) })
 	out := make([]waxlabel.Chapter, 0, len(chs))
+	outEnd := cutrange.OutputDuration(cut.keeps, cut.crossfade)
+	lastRuns := false
 	for i, ch := range chs {
 		end := ch.End
 		if end == 0 {
@@ -80,13 +110,74 @@ func remapChapters(chs []waxlabel.Chapter, cut *appliedCut) []waxlabel.Chapter {
 		if (content && me <= ms) || (!content && cut.removed(ch.Start)) {
 			continue
 		}
-		nc := waxlabel.Chapter{Start: ms, Title: ch.Title}
+		nc := waxlabel.Chapter{Start: onStep(ch.Start, ms, dst.step), Title: ch.Title}
 		if ch.End > 0 {
-			nc.End = me
+			nc.End = onStep(ch.End, me, dst.step)
 		}
 		out = append(out, nc)
+		// The end of the file: its own source end, or every chapter after
+		// it gone with the audio between it and the end.
+		lastRuns = ch.End > 0 && dst.srcEnd > 0 && (runsToEnd(ch.End, dst.srcEnd) || runsToEnd(me, outEnd))
+	}
+	if lastRuns {
+		out[len(out)-1].End = 0
 	}
 	return out
+}
+
+// runsToEnd reports whether a chapter End reaches the end of a file of length
+// length: at or past the length truncated to the millisecond, as WaxLabel
+// opens one (core.OpenRunToEOFEnd), or on a whole second under a second short
+// of it, the length stated in whole seconds, as YouTube states a video's and
+// WaxTap's embeds wrote it as the last chapter's end before they left that
+// one open (toWaxlabelChapters).
+func runsToEnd(end, length time.Duration) bool {
+	eof := length.Truncate(time.Millisecond)
+	if eof <= 0 || end <= 0 {
+		return false
+	}
+	return end >= eof || (end%time.Second == 0 && length-end < time.Second)
+}
+
+// openedAtEnd is chs with its last chapter opened (End zero) when that End
+// runs to the end of a file of length length on the whole-second rule alone
+// (runsToEnd), which WaxLabel's own transfer does not apply, and whether it
+// opened one. An uncut carry hands such a list to the transfer, so a format
+// that stores starts alone does not report the list stopped short of the
+// file.
+func openedAtEnd(chs []waxlabel.Chapter, length time.Duration) ([]waxlabel.Chapter, bool) {
+	last := -1
+	for i, ch := range chs {
+		if last < 0 || ch.Start >= chs[last].Start {
+			last = i
+		}
+	}
+	if last < 0 {
+		return chs, false
+	}
+	end := chs[last].End
+	if !runsToEnd(end, length) || end >= length.Truncate(time.Millisecond) {
+		return chs, false
+	}
+	out := slices.Clone(chs)
+	out[last].End = 0
+	return out, true
+}
+
+// onStep is mapped, where a cut moved the source time src, on the nearest
+// whole millisecond when src was on one, or else on the nearest multiple of
+// step when src was on that (chapterDest.step). A step of 0 leaves mapped as
+// computed.
+func onStep(src, mapped, step time.Duration) time.Duration {
+	if step <= 0 {
+		return mapped
+	}
+	for _, s := range []time.Duration{time.Millisecond, step} {
+		if src%s == 0 {
+			return mapped.Round(s)
+		}
+	}
+	return mapped
 }
 
 // remapSyncedLyrics maps lyric sets from the source timeline onto a cut's

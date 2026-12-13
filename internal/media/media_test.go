@@ -160,19 +160,19 @@ func TestCodecStringExtensionLossless(t *testing.T) {
 }
 
 func TestEncodeOptionsBitrateDefaults(t *testing.T) {
-	if o := encodeOptions(Spec{Codec: CodecMP3}); o.Format != "mp3" || o.MP3Bitrate != defaultMP3Bitrate || o.MP3VBR {
+	if o := encodeOptions(Spec{Codec: CodecMP3}); o.Format != "mp3" || o.Bitrate != defaultMP3Bitrate || o.VBR {
 		t.Errorf("MP3 default = %+v, want CBR %d", o, defaultMP3Bitrate)
 	}
-	if o := encodeOptions(Spec{Codec: CodecMP3, Bitrate: 128000}); o.MP3Bitrate != 128000 {
-		t.Errorf("MP3 override = %d, want 128000", o.MP3Bitrate)
+	if o := encodeOptions(Spec{Codec: CodecMP3, Bitrate: 128000}); o.Bitrate != 128000 {
+		t.Errorf("MP3 override = %d, want 128000", o.Bitrate)
 	}
-	if o := encodeOptions(Spec{Codec: CodecAAC}); o.AACBitrate != defaultAACBitrate {
-		t.Errorf("AAC default = %d, want %d", o.AACBitrate, defaultAACBitrate)
+	if o := encodeOptions(Spec{Codec: CodecAAC}); o.Bitrate != defaultAACBitrate {
+		t.Errorf("AAC default = %d, want %d", o.Bitrate, defaultAACBitrate)
 	}
-	if o := encodeOptions(Spec{Codec: CodecOpus}); o.OpusBitrate != defaultOpusBitrate {
-		t.Errorf("Opus default = %d, want %d", o.OpusBitrate, defaultOpusBitrate)
+	if o := encodeOptions(Spec{Codec: CodecOpus}); o.Bitrate != defaultOpusBitrate || o.VBR {
+		t.Errorf("Opus default = %+v, want CBR %d", o, defaultOpusBitrate)
 	}
-	if o := encodeOptions(Spec{Codec: CodecVorbis, Bitrate: 200000}); o.VorbisQuality != defaultVorbisQuality || o.VorbisBitrate != 0 {
+	if o := encodeOptions(Spec{Codec: CodecVorbis, Bitrate: 200000}); o.VorbisQuality != defaultVorbisQuality || o.Bitrate != 0 {
 		t.Errorf("Vorbis = %+v, want quality %v and no bitrate (bitrate ignored)", o, defaultVorbisQuality)
 	}
 	if o := encodeOptions(Spec{Codec: CodecFLAC, Channels: 2, GainDB: -3}); o.Channels != 2 || o.GainDB != -3 || o.BitDepth != 0 {
@@ -180,11 +180,11 @@ func TestEncodeOptionsBitrateDefaults(t *testing.T) {
 	}
 	// HE-AAC rides the AAC bitrate anchor with its own low-rate default; WaxTap
 	// encodes v1 only, so the v2 selector must stay off.
-	if o := encodeOptions(Spec{Codec: CodecHEAAC}); o.Format != "he-aac" || o.AACBitrate != defaultHEAACBitrate || o.HEAACv2 {
+	if o := encodeOptions(Spec{Codec: CodecHEAAC}); o.Format != "he-aac" || o.Bitrate != defaultHEAACBitrate || o.HEAACv2 {
 		t.Errorf("HE-AAC default = %+v, want format he-aac at %d, v1", o, defaultHEAACBitrate)
 	}
-	if o := encodeOptions(Spec{Codec: CodecHEAAC, Bitrate: 48000}); o.AACBitrate != 48000 {
-		t.Errorf("HE-AAC override = %d, want 48000", o.AACBitrate)
+	if o := encodeOptions(Spec{Codec: CodecHEAAC, Bitrate: 48000}); o.Bitrate != 48000 {
+		t.Errorf("HE-AAC override = %d, want 48000", o.Bitrate)
 	}
 	// The lossless WavPack/APE rows take no bitrate and keep the level defaults.
 	if o := encodeOptions(Spec{Codec: CodecWavPack}); o.Format != "wavpack" || o.WavPackLevel != 0 {
@@ -192,6 +192,44 @@ func TestEncodeOptionsBitrateDefaults(t *testing.T) {
 	}
 	if o := encodeOptions(Spec{Codec: CodecAPE}); o.Format != "ape" || o.APELevel != 0 {
 		t.Errorf("APE = %+v, want format ape at the default level", o)
+	}
+}
+
+// TakesBitRate is hand-maintained; the engine's knob table is the authority,
+// and since it refuses a Bitrate on a row without the knob, drift would fail
+// an encode rather than be ignored.
+func TestTakesBitRatePinnedToEngineKnobs(t *testing.T) {
+	for c := range Codec(math.MaxUint8) {
+		format, ok := codecFormat(c)
+		if !ok {
+			continue
+		}
+		takes, known := FormatTakesBitRate(format)
+		if !known {
+			t.Errorf("%v: the engine encodes no %q", c, format)
+			continue
+		}
+		if got := TakesBitRate(c); got != takes {
+			t.Errorf("TakesBitRate(%v) = %v, the engine's %q row says %v", c, got, format, takes)
+		}
+	}
+}
+
+// WaxFlow refuses a knob the format does not take (a Bitrate on a lossless
+// row, a quality on a bit rate row) before it plans, so every option set
+// encodeOptions builds must pass the engine's own Check, a requested rate
+// included: the CLI passes --bitrate through whatever the format.
+func TestEncodeOptionsPassEngineCheck(t *testing.T) {
+	for c := range Codec(math.MaxUint8) {
+		if _, ok := codecFormat(c); !ok {
+			continue // CodecCopy and unassigned values: no encode
+		}
+		for _, br := range []int{0, 128000} {
+			o := encodeOptions(Spec{Codec: c, Bitrate: br, Channels: 2, GainDB: -3})
+			if err := o.Check(); err != nil {
+				t.Errorf("%v at %d b/s: Check() = %v", c, br, err)
+			}
+		}
 	}
 }
 
@@ -1252,17 +1290,6 @@ func TestRenderCutCopyFallbackNeedsEncoder(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "pass an explicit format") {
 		t.Errorf("err = %v, want the --format escape named", err)
-	}
-}
-
-// encodeOptions is the one funnel every encode passes through, and it hands
-// the muxer no tags for any codec: the finished file gets the WaxLabel
-// post-pass, and a mux-time set beside it would be two conflicting writers.
-func TestEncodeOptionsNeverPassesTags(t *testing.T) {
-	for _, c := range []Codec{CodecFLAC, CodecAPE, CodecWavPack, CodecMP3} {
-		if o := encodeOptions(Spec{Codec: c}); len(o.Tags) != 0 {
-			t.Errorf("%v opts.Tags = %v, want none (the post-pass owns metadata)", c, o.Tags)
-		}
 	}
 }
 

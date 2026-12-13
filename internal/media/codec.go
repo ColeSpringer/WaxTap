@@ -61,7 +61,7 @@ func (c Codec) String() string {
 
 // Default lossy bitrates in bits per second, matching the pre-WaxFlow presets.
 // MP3 is constant bit rate: LAME -V0 has no scalar equivalent under WaxFlow's
-// MP3Bitrate anchor, so WaxTap encodes CBR 320 for predictable sizes.
+// Bitrate anchor, so WaxTap encodes CBR 320 for predictable sizes.
 const (
 	defaultMP3Bitrate  = 320000
 	defaultAACBitrate  = 256000
@@ -146,10 +146,6 @@ func (c Codec) IsLossless() bool {
 	}
 }
 
-// encodeOptions builds the WaxFlow TranscodeOptions for an encoding spec. The
-// transcode path routes CodecCopy to Engine.Remux, so a copy never reaches here.
-// Tags is never set: every output's metadata comes from the WaxLabel
-// post-pass on the finished file, which also carries pictures.
 // TakesBitRate reports whether an encode of c is given a bit rate at all:
 // only the rows encodeOptions sets one on. Everything else (the lossless
 // rows, PCM, and quality-driven Vorbis) ignores a requested rate, so the rate
@@ -163,6 +159,11 @@ func TakesBitRate(c Codec) bool {
 	return false
 }
 
+// encodeOptions builds the WaxFlow TranscodeOptions for an encoding spec. The
+// transcode path routes CodecCopy to Engine.Remux, so a copy never reaches here.
+// No run passes the engine tags (waxflow.WithTags): every output's metadata
+// comes from the WaxLabel post-pass on the finished file, which also carries
+// pictures.
 func encodeOptions(spec Spec) waxflow.TranscodeOptions {
 	format, _ := codecFormat(spec.Codec)
 	opts := waxflow.TranscodeOptions{
@@ -174,27 +175,23 @@ func encodeOptions(spec Spec) waxflow.TranscodeOptions {
 		// lossy rows zero it in their adjust hooks, so it reaches wav/aiff/flac/alac.
 		BitDepth: spec.BitDepth,
 	}
+	// Only the bit rate rows take a Bitrate: WaxFlow refuses one on any other
+	// row as a knob the format lacks. VBR stays unset, so mp3 and opus are CBR.
+	rate := func(def int) int {
+		if spec.Bitrate > 0 {
+			return spec.Bitrate
+		}
+		return def
+	}
 	switch spec.Codec {
 	case CodecMP3:
-		opts.MP3Bitrate = defaultMP3Bitrate
-		if spec.Bitrate > 0 {
-			opts.MP3Bitrate = spec.Bitrate
-		}
+		opts.Bitrate = rate(defaultMP3Bitrate)
 	case CodecAAC:
-		opts.AACBitrate = defaultAACBitrate
-		if spec.Bitrate > 0 {
-			opts.AACBitrate = spec.Bitrate
-		}
+		opts.Bitrate = rate(defaultAACBitrate)
 	case CodecHEAAC:
-		opts.AACBitrate = defaultHEAACBitrate
-		if spec.Bitrate > 0 {
-			opts.AACBitrate = spec.Bitrate
-		}
+		opts.Bitrate = rate(defaultHEAACBitrate)
 	case CodecOpus:
-		opts.OpusBitrate = defaultOpusBitrate
-		if spec.Bitrate > 0 {
-			opts.OpusBitrate = spec.Bitrate
-		}
+		opts.Bitrate = rate(defaultOpusBitrate)
 	case CodecVorbis:
 		// Vorbis is quality-driven; WaxFlow has no Vorbis ABR, so spec.Bitrate is
 		// ignored (the CLI notes this) and the encode uses a fixed quality.

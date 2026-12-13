@@ -502,6 +502,26 @@ func TestIsLosslessFormatEnginePinned(t *testing.T) {
 	}
 }
 
+// TestBitrateEffectEnginePinned pins the CLI's --bitrate classification to
+// the engine's knob table: the formats it says honor a rate are exactly the
+// ones whose row takes one.
+func TestBitrateEffectEnginePinned(t *testing.T) {
+	for _, name := range transcodeFormatNames {
+		takes, known := media.FormatTakesBitRate(name)
+		if !known {
+			t.Errorf("engine does not know %q", name)
+			continue
+		}
+		tf, err := parseTranscodeFormat(name)
+		if err != nil {
+			t.Fatalf("parseTranscodeFormat(%q): %v", name, err)
+		}
+		if honored := bitrateEffect(tf).effect == knobHonored; honored != takes {
+			t.Errorf("bitrateEffect(%q) honored = %v, engine takes a bit rate = %v", name, honored, takes)
+		}
+	}
+}
+
 // A prefer:<codec> naming a codec no source can ever be is a typo. Accepting it
 // silently means the run delivers whatever it would have delivered anyway,
 // with nothing to say the preference never applied, so it is rejected at parse

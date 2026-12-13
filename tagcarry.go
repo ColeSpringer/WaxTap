@@ -231,6 +231,15 @@ func (tc *TagCarry) insert(it CarryItem) {
 	tc.Items = slices.Insert(tc.Items, at, it)
 }
 
+// landed reports whether the carry wrote anything (carried or downgraded;
+// excluded, dropped and removed items move nothing). A set the cut emptied
+// never entered the transfer, so it cannot count.
+func (tc *TagCarry) landed() bool {
+	return slices.ContainsFunc(tc.Items, func(it CarryItem) bool {
+		return it.Disposition == DispositionCarried || it.Disposition == DispositionDowngraded
+	})
+}
+
 // restored marks the excluded fields a remux put back as carried.
 func (tc *TagCarry) restored(keys []string) {
 	for i, it := range tc.Items {

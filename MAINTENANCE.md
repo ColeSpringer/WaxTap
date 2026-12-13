@@ -588,16 +588,20 @@ responses. `.gitignore` excludes `testdata/real/`, `*.real.js`, and
 `*.real.json`.
 
 Audio fixtures are synthesized by the engine at test time (`internal/mediatest`
-writes WAV, the tests encode from it). The exceptions are the formats WaxFlow
-only decodes, which nothing here can write: `internal/mediatest/testdata/`
-holds WaxFlow's own synthetic fixtures for them. `tagged.mpc` and `chapters.mpc`
-are reference-encoder renders of a generated seed, the second with chapters
-the reference chapter editor wrote; `chapters.wma` is an ffmpeg render of a
-generated sine with a chapter list; `lossless.wma` is a synthesized signal
-written by Windows' own WMA Lossless encoder; `alaw.wav` is an ffmpeg G.711
-render of a generated sine, and `mp3.wav` the frames of a generated MP3
-wrapped in a WAV by ffmpeg's muxer, the two codec-in-a-writable-container
-cases. Nothing under `testdata/` is a real recording.
+writes WAV, the tests encode from it). The exceptions are files nothing here
+can write, the formats WaxFlow only decodes, a chained Ogg stream and another
+muxer's WebM: `internal/mediatest/testdata/` holds WaxFlow's own synthetic
+fixtures for them. `tagged.mpc` and `chapters.mpc` are reference-encoder
+renders of a generated seed, the second with chapters the reference chapter
+editor wrote; `chapters.wma` is an ffmpeg render of a generated sine with a
+chapter list; `lossless.wma` is a synthesized signal written by Windows' own
+WMA Lossless encoder; `alaw.wav` is an ffmpeg G.711 render of a generated sine,
+and `mp3.wav` the frames of a generated MP3 wrapped in a WAV by ffmpeg's muxer,
+the two codec-in-a-writable-container cases. `chained.opus` is liquidsoap's
+file output over two generated sines, a chained Ogg Opus as a stream recording
+is, and `ffmpeg-opus.webm` ffmpeg's libopus WebM of a generated sine, a WebM
+whose bytes WaxFlow's own muxer does not reproduce. Nothing under `testdata/`
+is a real recording.
 
 ## Releasing
 

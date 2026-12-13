@@ -1,19 +1,17 @@
 # Deferred work
 
-The tracked list of WaxTap work that was cut from an otherwise shipped
-change, that waits on a sibling repo, or that a sibling repo's release made
-possible and WaxTap has not taken up. Work that never started for any other
-reason does not belong here; this list is for residuals that would otherwise
-survive only as a sentence in a plan or a progress note. Agents: when you
-cut something, or a dependency bump brings a capability you leave unbuilt,
-add it here in the same change; when it lands, remove the entry. Asks of
-the sibling repos live in
-[upstream-requests.md](upstream-requests.md), and an `[upstream]` entry
-here names the ask it waits on.
-
-Gate tags:
+Tags:
 
 - `[in-repo]` nothing blocks it; it was cut for scope and is ours to
   build when picked up.
 - `[upstream]` needs sibling-repo work first; the ask is in
   upstream-requests.md.
+
+## Open entries
+
+- `[upstream]` **mp3gain's tags ride a re-encode.** An mp3gain'd MP3
+  re-encoded carries `MP3GAIN_MINMAX`, `MP3GAIN_ALBUM_MINMAX` and
+  `MP3GAIN_UNDO` to the output, stale there, because WaxLabel does not count
+  them as the file's own audio (upstream-requests.md, WaxLabel). When it
+  does, the carry leaves them off with no change here; add a test that an
+  mp3gain'd MP3 re-encoded holds none of them.

@@ -2,6 +2,7 @@ package media
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -144,6 +145,10 @@ const (
 	// close together, a trim the walk could not place) or the packet walk
 	// could not index the source.
 	DeclinedCut
+	// DeclinedChained: the source is a chained stream, links that each open
+	// with their own headers (a recording of an Icecast stream), which no
+	// packet copy carries.
+	DeclinedChained
 )
 
 // String spells the decline, for a log line or a test failure that would
@@ -158,6 +163,8 @@ func (d CopyDecline) String() string {
 		return "container"
 	case DeclinedCut:
 		return "cut"
+	case DeclinedChained:
+		return "chained"
 	default:
 		return "none"
 	}
@@ -176,6 +183,8 @@ func copyRefusal(why CopyDecline) string {
 		return "raw ADTS (.aac) cannot state the trims this cut needs, so name a container that can, .m4a or .mka"
 	case DeclinedCut:
 		return "the packet cut declined this cut's shape: a span must hold a whole packet, spans must not sit too close together, and the packet walk must index the source"
+	case DeclinedChained:
+		return chainedCause
 	default:
 		return fmt.Sprintf("this source codec cannot be cut in place (%s can)", strings.Join(waxflow.CutFormats(), " and "))
 	}
@@ -367,22 +376,12 @@ func (r *Runner) cutRemux(ctx context.Context, src container.Source, hint, outEx
 		// answers for free.
 		return r.declineCopy(spec, DeclinedCodec)
 	}
-	// The grid is a read of every packet, which stops with ctx; that is a
-	// cancellation, not a file the engine could not read.
-	grid, err := r.engine.PacketGrid(ctx, src, hint)
-	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return remuxOutcome{}, ctxErr
-		}
-		return remuxOutcome{}, fmt.Errorf("%w: %v", waxerr.ErrUnsupportedInput, err)
-	}
 	// Walk a lazily walked demuxer before planning, now that the codec is one
 	// this path can copy. validateCutSpans bounds every span by track.Samples
 	// whether or not it is advisory, which a Matroska open now states only as
 	// the Info Duration, and PlanCut places inner trims from the MidTrims a walk
 	// recorded. An unwalked track has neither, so the copy plan would meet a
-	// mid-stream refusal instead of declining. The cost is a frame-index pass,
-	// warm in the page cache after PacketGrid's own read.
+	// mid-stream refusal instead of declining. The cost is a frame-index pass.
 	//
 	// A walk that fails declines rather than failing the cut: the re-encode
 	// fallback reads the file itself and reports what it finds, which is a
@@ -399,8 +398,32 @@ func (r *Runner) cutRemux(ctx context.Context, src container.Source, hint, outEx
 	spans := toSpans(keeps, total, track.Fmt.Rate)
 	opts := waxflow.TranscodeOptions{Format: outFormat, Container: containerFor(outFormat, outExt), SpliceTrims: spec.SpliceTrims}
 
+	// The grid is a read of every packet. PlanCut asks for it only once the
+	// track, options and spans allow a copy, so a cut it declines on those
+	// alone never pays the read; the memo keeps the decline's re-plan below
+	// from reading twice. PlanCut returns the grid's error unchanged, and one
+	// that stopped with ctx is a cancellation, not a file the engine could
+	// not read.
+	var (
+		gridN   int
+		gridErr error
+		gridRan bool
+	)
+	grid := func() (int, error) {
+		if !gridRan {
+			gridRan = true
+			gridN, gridErr = r.engine.PacketGrid(ctx, src, hint)
+		}
+		return gridN, gridErr
+	}
 	plan, err := r.engine.PlanCut(track, opts, spans, grid)
 	if err != nil {
+		if gridErr != nil && errors.Is(err, gridErr) {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return remuxOutcome{}, ctxErr
+			}
+			return remuxOutcome{}, fmt.Errorf("%w: %v", waxerr.ErrUnsupportedInput, err)
+		}
 		return remuxOutcome{}, err
 	}
 	if plan == nil {
@@ -409,6 +432,9 @@ func (r *Runner) cutRemux(ctx context.Context, src container.Source, hint, outEx
 		// plan it would return is taken, and only a decline is explained.
 		why := DeclinedCut
 		switch {
+		case track.Chained > 0:
+			// Declined into every container, whatever the spans.
+			why = DeclinedChained
 		case track.Codec == codec.HEAAC && spans[0].From > 0:
 			// The one rule WaxFlow states in a Debug log and nowhere a
 			// caller can read: an HE-AAC packet cut must keep the stream
@@ -416,11 +442,13 @@ func (r *Runner) cutRemux(ctx context.Context, src container.Source, hint, outEx
 			// every container, so a re-plan would only confirm it.
 			why = DeclinedStreamStart
 		case containerDropsTrims(opts.Container):
-			// PlanCut is arithmetic and table lookups, so asking again for
-			// the flat MP4 muxer is free, and an answer there proves it was
-			// the destination that declined: raw ADTS states no trims, and
-			// a cut synthesizes them. The same container the copy's gapless
-			// trim is dropped into, for the same reason.
+			// PlanCut is arithmetic and table lookups past the grid, which
+			// the memo reads at most once, so asking again for the flat MP4
+			// muxer costs no more than the re-encode this decline leads to
+			// already reads, and an answer there proves it was the
+			// destination that declined: raw ADTS states no trims, and a cut
+			// synthesizes them. The same container the copy's gapless trim
+			// is dropped into, for the same reason.
 			again := opts
 			again.Container = ContainerProgressive
 			if p, perr := r.engine.PlanCut(track, again, spans, grid); perr == nil && p != nil {
@@ -429,11 +457,11 @@ func (r *Runner) cutRemux(ctx context.Context, src container.Source, hint, outEx
 		}
 		return r.declineCopy(spec, why) // declined: fall back to a re-encode
 	}
-	cutTrack, landedSpans, err := waxflow.CutTrack(track, opts, spans, grid)
+	cutTrack, landedSpans, err := waxflow.CutTrack(track, opts, spans, plan.Grid)
 	if err != nil {
 		return remuxOutcome{}, err
 	}
-	cutDemux, err := waxflow.Cut(demux, track, opts, spans, grid)
+	cutDemux, err := waxflow.Cut(demux, track, opts, spans, plan.Grid)
 	if err != nil {
 		return remuxOutcome{}, err
 	}

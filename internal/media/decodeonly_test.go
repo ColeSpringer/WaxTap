@@ -329,10 +329,11 @@ func TestDecodeOnlyCodecsInsideWritableContainers(t *testing.T) {
 }
 
 // An MP3 carried in a WAV is the one decode-only-in-a-writable-container
-// case that copies: the frames move into a bare .mp3 packet for packet, where
-// the LAME tag's own trims then apply (the WAV applied none, and says so in a
-// note that is not damage). The WAV's own length is advisory, the fact
-// chunk's count of everything the frames decode to.
+// case that copies: the frames move into a bare .mp3 packet for packet. The
+// WAV applies no trim (and says so in a note that is not damage), so the copy
+// states none either and decodes as its source does: the same frames, the
+// same count. The WAV's own length is advisory, the fact chunk's count of
+// everything the frames decode to.
 func TestMP3InWAVCopiesOutToBareMP3(t *testing.T) {
 	r := NewRunner(RunnerConfig{})
 	ctx := context.Background()
@@ -362,8 +363,15 @@ func TestMP3InWAVCopiesOutToBareMP3(t *testing.T) {
 		t.Fatalf("probe copy: %v", err)
 	}
 	oa, _ := op.AudioStream()
-	if op.Format.Container != "mp3" || oa.CodecName != "mp3" || oa.Samples != mediatest.MP3WAVFrameSamples {
-		t.Errorf("copied-out file = container %s stream %+v, want a bare mp3 declaring %d samples (the LAME trims applied)", op.Format.Container, oa, mediatest.MP3WAVFrameSamples)
+	if op.Format.Container != "mp3" || oa.CodecName != "mp3" || oa.Samples != mediatest.MP3WAVSamples || oa.Delay != 0 || oa.Padding != 0 {
+		t.Errorf("copied-out file = container %s stream %+v, want a bare mp3 declaring the source's %d samples and no trims", op.Format.Container, oa, mediatest.MP3WAVSamples)
+	}
+	cres, err := r.Transcode(ctx, out, filepath.Join(dir, "copy-decoded.wav"), Spec{Codec: CodecWAV})
+	if err != nil {
+		t.Fatalf("decode copy: %v", err)
+	}
+	if cres.Levels.Samples != mediatest.MP3WAVSamples {
+		t.Errorf("decode of the copy delivered %d frames, want the source's %d", cres.Levels.Samples, mediatest.MP3WAVSamples)
 	}
 
 	res, err := r.Transcode(ctx, in, filepath.Join(dir, "frames-decoded.wav"), Spec{Codec: CodecWAV})
@@ -521,11 +529,11 @@ func TestCopyOfAFrontTrimmedVorbis(t *testing.T) {
 	}
 
 	ogg, mka := filepath.Join(dir, "copy.ogg"), filepath.Join(dir, "copy.mka")
-	if ok, err := r.CopyPlans(ctx, in, ogg); err != nil || ok {
-		t.Errorf("CopyPlans into Ogg = %v, %v; want the engine's decline", ok, err)
+	if ok, why, err := r.CopyPlans(ctx, in, ogg); err != nil || ok || !strings.Contains(why, "before time zero") {
+		t.Errorf("CopyPlans into Ogg = %v, %q, %v; want the engine's decline, its cause named", ok, why, err)
 	}
-	if ok, err := r.CopyPlans(ctx, in, mka); err != nil || !ok {
-		t.Errorf("CopyPlans into Matroska = %v, %v; want a copy", ok, err)
+	if ok, why, err := r.CopyPlans(ctx, in, mka); err != nil || !ok || why != "" {
+		t.Errorf("CopyPlans into Matroska = %v, %q, %v; want a copy", ok, why, err)
 	}
 
 	_, err := r.Transcode(ctx, in, ogg, Spec{Codec: CodecCopy})

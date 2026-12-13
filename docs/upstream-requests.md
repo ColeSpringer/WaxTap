@@ -1,15 +1,5 @@
 # Upstream requests
 
-The standing list of things WaxTap wants from the sibling Wax repos it
-depends on: WaxFlow and WaxLabel, the Go modules in `go.mod`, and WaxSeal,
-the sidecar behind the player-context and PO-token contracts. Every entry
-is a candidate for whenever upstream work is next scheduled; nothing here
-implies timing, and none of it blocks WaxTap, since each entry names the
-workaround WaxTap ships today. Agents: when you defer something because it
-needs upstream support, add it here in the same change and put the
-WaxTap-side follow-up in [deferred-work.md](deferred-work.md); when
-upstream lands it, do the follow-up and remove both entries.
-
 ## WaxSeal
 
 No open requests.
@@ -20,4 +10,15 @@ No open requests.
 
 ## WaxLabel
 
-No open requests.
+- **mp3gain's own tags describe the file's own audio.** mp3gain writes
+  `MP3GAIN_MINMAX`, `MP3GAIN_ALBUM_MINMAX` and `MP3GAIN_UNDO` beside its
+  ReplayGain values (into APEv2 on an MP3), and all three describe that
+  MP3's frames: `MP3GAIN_UNDO` is the gain change `mp3gain -u` takes back.
+  `Key.DescribesOwnAudio` lists the ReplayGain keys but not these, so a
+  transfer carries them onto a re-encode, where they are stale, and an MP3
+  re-encoded to MP3 hands `mp3gain -u` an undo for a change its frames
+  never had. Wanted: the three keys in `DescribesOwnAudio`, so a transfer
+  excludes them as it excludes `REPLAYGAIN_*`.
+
+  *Workaround WaxTap ships:* none. The carry, the legacy-tag carry
+  included, leaves off what `DescribesOwnAudio` names and nothing else.

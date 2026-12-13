@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/colespringer/waxtap/v3"
+	"github.com/colespringer/waxtap/v3/internal/media"
 	"github.com/colespringer/waxtap/v3/youtube"
 	"github.com/spf13/cobra"
 )
@@ -30,6 +31,13 @@ type downloadFlags struct {
 	format   string
 	bitrate  int
 	bitDepth int
+	// outFormat is the format an -o name's extension picks when --format is
+	// absent (inferOutFormat), set when outFormatSet; outFromContainer says the
+	// extension named a container that holds several codecs, so the pipeline
+	// keeps the delivery's codec where the container carries it.
+	outFormat        waxtap.TranscodeFormat
+	outFormatSet     bool
+	outFromContainer bool
 
 	channels   string
 	downmix    bool
@@ -95,7 +103,10 @@ func newDownloadCmd() *cobra.Command {
 			"channel's uploads feed), is expanded and its entries are downloaded with\n" +
 			"bounded parallelism.\n\n" +
 			"Use --out for a single exact file, or --dir with --output-template to name\n" +
-			"files automatically (the default).",
+			"files automatically (the default). Without --format the extension of the\n" +
+			"--out name, or a literal one ending --output-template, picks the format, as\n" +
+			"on transcode: -o song.mp3 is an MP3, -o song.webm keeps YouTube's Opus\n" +
+			"stream untouched, and -o song.m4a writes its AAC as a flat MP4.",
 		Args: sponsorblockArgs(cobra.ExactArgs(1), false),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runDownload(cmd, df, args[0])
@@ -109,7 +120,7 @@ func bindDownloadFlags(cmd *cobra.Command, df *downloadFlags) {
 	f := cmd.Flags()
 	f.IntVar(&df.itag, "itag", 0, "select an exact itag")
 	f.StringVar(&df.codec, "codec", "", "select the best source matching a codec (hard filter)")
-	f.StringVarP(&df.out, "out", "o", "", "output file path, or - for stdout (single video; - is not atomic: a mid-stream failure can leave a truncated stream, and the error/exit code go to stderr)")
+	f.StringVarP(&df.out, "out", "o", "", "output file path, or - for stdout (single video; without --format the extension picks the format, as on transcode; - is not atomic: a mid-stream failure can leave a truncated stream, and the error/exit code go to stderr)")
 	f.StringVarP(&df.dir, "dir", "d", "", "output directory for templated filenames (default: .)")
 	f.StringVar(&df.template, "output-template", defaultTemplate, "filename template ({title} {id} {author} {itag} {ext} {index}; {index} numbers playlist items and expands empty for a single video, taking one adjacent -, _, or space with it)")
 	bindCollisionFlag(f, &df.collisionStr)
@@ -304,11 +315,14 @@ func (df *downloadFlags) resolve(cmd *cobra.Command, env *appEnv) error {
 	if err := validateOutputTemplate(df.template); err != nil {
 		return err
 	}
-	if cmd.Flags().Changed("bitrate") && df.format == "" {
-		return usagef("--bitrate requires --format")
+	if err := df.inferOutFormat(cmd.Context(), env); err != nil {
+		return err
 	}
-	if cmd.Flags().Changed("bit-depth") && df.format == "" {
-		return usagef("--bit-depth requires --format")
+	if _, has, _ := df.transcodeFormat(); !has && cmd.Flags().Changed("bitrate") {
+		return usagef("--bitrate requires --format, or an output name with a format's extension")
+	}
+	if _, has, _ := df.transcodeFormat(); !has && cmd.Flags().Changed("bit-depth") {
+		return usagef("--bit-depth requires --format, or an output name with a format's extension")
 	}
 	// Report these once per run, not once per playlist item.
 	if tf, has, terr := df.transcodeFormat(); terr == nil && has {
@@ -402,6 +416,15 @@ func (df *downloadFlags) resolve(cmd *cobra.Command, env *appEnv) error {
 	spec, err := df.buildProcessSpec()
 	if err != nil {
 		return err
+	}
+	// The checks that read the output (copy-exact's container) need its name:
+	// -o gives it now, while a templated name is only known per item, where
+	// the download checks it again.
+	switch {
+	case df.out == "-":
+		spec.Output = waxtap.ToWriter(io.Discard)
+	case df.out != "":
+		spec.Output = waxtap.ToFile(df.out)
 	}
 	if err := waxtap.ValidateProcessSpec(spec); err != nil {
 		return err
@@ -779,12 +802,16 @@ func noteKeptItem(ctx context.Context, env *appEnv, df *downloadFlags, stamps *i
 // about the whole run, and a sync.Once against an item scope would hand it to
 // whichever item fired first and to no other.
 func finishItem(runEnv, itemEnv *appEnv, df *downloadFlags, id string, res *waxtap.Result) {
-	// The pipeline kept the delivery: it was already in the codec --format
-	// named. download has no --force, so the remedy names the command that
-	// does.
+	// The pipeline kept the delivery: it was already in the codec --format,
+	// or the -o name's extension, asked for. download has no --force, so the
+	// remedy names the command that does.
 	if df.keptFormatDelivery(res) {
+		target := "--format " + df.format
+		if df.format == "" {
+			target = keptTarget(res.OutputPath, "")
+		}
 		df.keptNote.Do(func() {
-			keptDeliveryNote(runEnv, res, "--format "+df.format, "transcode --force re-encodes")
+			keptDeliveryNote(runEnv, res, target, "transcode --force re-encodes")
 		})
 	}
 	if df.writeInfoJSON && res.OutputPath != "" {
@@ -805,10 +832,12 @@ func finishItem(runEnv, itemEnv *appEnv, df *downloadFlags, id string, res *waxt
 // keptFormatDelivery reports a run whose named format the pipeline kept: the
 // delivery was already in it, so the packets moved into the output container
 // and nothing was encoded. The note that says so and the measure-only note
-// that must not contradict it both read this.
+// that must not contradict it both read this. A delivery handed over as it
+// arrived (its own container named) is no such remux: it is the plain
+// download it looks like, and says nothing.
 func (df *downloadFlags) keptFormatDelivery(res *waxtap.Result) bool {
 	tf, named, err := df.transcodeFormat()
-	return err == nil && named && tf != waxtap.FormatCopy && keptDelivery(res)
+	return err == nil && named && tf != waxtap.FormatCopy && keptDelivery(res) && !verbatimDelivery(res)
 }
 
 // warnChannelLayout reports when the delivered audio does not satisfy an
@@ -854,8 +883,10 @@ func warnChannelLayout(runEnv, itemEnv *appEnv, df *downloadFlags, res *waxtap.R
 }
 
 // warnContainerExtMismatch reports when a keep-source download uses an output
-// extension that names a different container. A transcode or remux muxes into
-// the requested container and cannot produce this mismatch.
+// extension that names a different container: since an -o extension WaxTap
+// reads as a format picks it (inferOutFormat), only a name it reads as no
+// format. A transcode or remux muxes into the requested container and cannot
+// produce this mismatch.
 func warnContainerExtMismatch(env *appEnv, df *downloadFlags, res *waxtap.Result) {
 	if _, has, _ := df.transcodeFormat(); has {
 		return // a --format (copy/transcode) muxes to the named container
@@ -1039,7 +1070,8 @@ func (df *downloadFlags) buildProcessSpec() (waxtap.ProcessSpec, error) {
 		return spec, err
 	}
 	if hasTranscode {
-		spec.Transcode = &waxtap.TranscodeSpec{Format: tf, Bitrate: df.bitrate, BitDepth: df.bitDepth}
+		spec.Transcode = &waxtap.TranscodeSpec{Format: tf, Bitrate: df.bitrate, BitDepth: df.bitDepth,
+			FromContainer: df.format == "" && df.outFromContainer}
 	}
 	cut, err := df.buildCutSpec()
 	if err != nil {
@@ -1058,13 +1090,57 @@ func (df *downloadFlags) buildProcessSpec() (waxtap.ProcessSpec, error) {
 	return spec, nil
 }
 
-// transcodeFormat returns the requested format and whether one was set.
+// transcodeFormat returns the requested format and whether one was set:
+// --format, or without it the format an -o name's extension picks.
 func (df *downloadFlags) transcodeFormat() (waxtap.TranscodeFormat, bool, error) {
 	if df.format == "" {
-		return 0, false, nil
+		return df.outFormat, df.outFormatSet, nil
 	}
 	f, err := parseTranscodeFormat(df.format)
 	return f, err == nil, err
+}
+
+// inferOutFormat reads the format an -o name's extension (or an
+// --output-template's literal one) picks when --format is absent, as
+// transcode does: a format-named extension (.mp3, .flac, .opus)
+// names that format, and a container that holds several codecs (.m4a, .webm,
+// .mka, .ogg) keeps the delivery's codec where it carries it and otherwise
+// runs its usual encoder. A name in the delivery's own container stays the
+// untouched stream (the pipeline delivers a kept input as it arrived). An
+// extensionless name, stdout, and a name WaxTap reads as no format keep the
+// source as delivered; a name for a format WaxTap only reads is refused, as
+// transcode refuses it.
+func (df *downloadFlags) inferOutFormat(ctx context.Context, env *appEnv) error {
+	df.outFormat, df.outFormatSet, df.outFromContainer = 0, false, false
+	// An --output-template that ends in a literal extension names every file
+	// as -o names one; one that ends in {ext} follows the format instead.
+	name := df.out
+	if name == "" && !strings.Contains(filepath.Ext(df.template), "{") {
+		name = df.template
+	}
+	if df.format != "" || name == "" || name == "-" {
+		return nil
+	}
+	// A copy cut keeps the codec by definition, and the name only says which
+	// container its packets go into, as on cut: a format would contradict it.
+	if mode, err := parseCutMode(df.cutMode); err == nil && (mode == waxtap.CutCopy || mode == waxtap.CutCopyExact) {
+		return nil
+	}
+	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(name), "."))
+	if ext == "" {
+		return nil
+	}
+	if name, decodeOnly := media.DecodeOnlyContainer(ext); decodeOnly {
+		return usagef("cannot write a .%s file: WaxTap reads %s but does not write it; name the output for a format it writes, or pass --format", ext, name)
+	}
+	// The source is a URL, so nothing is probed: the pipeline settles the
+	// container's choice once the delivery is staged.
+	tf, kept, inferred, err := inferOutputFormat(ctx, env, "", ext)
+	if err != nil {
+		return nil // a name WaxTap reads as no format is just a name
+	}
+	df.outFormat, df.outFormatSet, df.outFromContainer = tf, true, inferred && !kept
+	return nil
 }
 
 // buildCutSpec builds a CutSpec from explicit ranges and/or --sponsorblock.
