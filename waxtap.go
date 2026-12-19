@@ -92,10 +92,11 @@ func New(opts Options) (*Client, error) {
 	if opts.Concurrency.Downloads < 0 || opts.Concurrency.Chunks < 0 {
 		return nil, configErr("invalid Concurrency: Downloads and Chunks must be >= 0 (0 selects the default); only Procs takes a negative value")
 	}
-	// The WEB player-context path mints its GVS token during SABR setup. Reject a
-	// missing provider during construction instead of failing each download.
+	// The WEB player-context path mints a GVS token during SABR setup when a
+	// context carries none, and on every refresh. Reject a missing provider during
+	// construction instead of failing each download.
 	if opts.PlayerContextProvider != nil && opts.POTokenProvider == nil {
-		return nil, configErr("PlayerContextProvider requires a POTokenProvider: the WEB stream binds a GVS PO token to the context's visitorData")
+		return nil, configErr("PlayerContextProvider requires a POTokenProvider: the WEB stream mints its token there when a context carries none or YouTube rejects it")
 	}
 	// A malformed SponsorBlock BaseURL would otherwise reach the HTTP client and
 	// surface as an unclassified error at fetch time; reject it here so every path

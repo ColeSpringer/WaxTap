@@ -22,15 +22,20 @@ type PlayerContext struct {
 	// UstreamerConfig is the base64 videoPlaybackUstreamerConfig sent in every
 	// SABR request.
 	UstreamerConfig string
-	// VisitorData is the session identity the URL is bound to. WaxTap streams
-	// under it and binds the GVS PO token's content binding to it, so the URL,
-	// the visitor-id header, and the token stay coherent to the byte.
+	// POToken is the stream token the attesting browser's own player streamed
+	// the video with, base64 as the provider sent it. WaxTap sends it with the
+	// SABR requests instead of minting one. Empty means WaxTap mints the stream
+	// token through the configured [Provider], which it also does to replace a
+	// token YouTube rejected.
+	POToken string
+	// VisitorData is the session identity the URL is bound to. WaxTap passes it
+	// verbatim to the token provider in [Request].
 	VisitorData string
 	// UserAgent and ClientVersion are the browser identity the context was minted
 	// under: the exact navigator.userAgent, and the InnerTube client version its
 	// player ran, which is echoed in the SABR streamerContext client_info. When
 	// UserAgent is set, the WEB requests under this context (the SABR stream and
-	// the GVS token request's [Request]) carry it in place of WaxTap's own Chrome
+	// a GVS token request's [Request]) carry it in place of WaxTap's own Chrome
 	// identity, so Options.ChromeMajor does not apply and the URL, the visitor id,
 	// the token, and the requests present one browser. Empty means WaxTap's own.
 	UserAgent     string

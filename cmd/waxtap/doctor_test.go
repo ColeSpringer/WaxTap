@@ -173,10 +173,13 @@ func (f fakeSessionProvider) ProvideSession(context.Context) (potoken.Session, e
 	return f.sess, f.err
 }
 
-type fakeContextProvider struct{ err error }
+type fakeContextProvider struct {
+	pc  potoken.PlayerContext
+	err error
+}
 
 func (f fakeContextProvider) ProvidePlayerContext(context.Context, string) (potoken.PlayerContext, error) {
-	return potoken.PlayerContext{}, f.err
+	return f.pc, f.err
 }
 
 type fakeTokenProvider struct {
@@ -194,31 +197,33 @@ func TestProbeSidecars(t *testing.T) {
 	refusal := &waxtap.SidecarResponseError{Label: "player-context server", Endpoint: "http://127.0.0.1:4416/player-context", StatusCode: 502, Code: "player-context-failed", RetryAfter: 25 * time.Second, Reason: "proof cool-down"}
 	tokenFake := &fakeTokenProvider{tok: "tok"}
 	probes := probeSidecars(context.Background(), sidecarProviders{
-		session: fakeSessionProvider{sess: potoken.Session{VisitorData: "vd"}},
-		context: fakeContextProvider{err: refusal},
-		token:   tokenFake,
+		session:   fakeSessionProvider{sess: potoken.Session{VisitorData: "vd"}},
+		context:   fakeContextProvider{err: refusal},
+		token:     tokenFake,
+		webStream: true,
 	}, "dummyVideo0", time.Minute)
-	if len(probes) != 3 || probes[0].Endpoint != "session" || !probes[0].OK || probes[1].Endpoint != "po-token" || !probes[1].OK {
+	if len(probes) != 3 || probes[0].Endpoint != "session" || !probes[0].OK || probes[2].Endpoint != "po-token" || !probes[2].OK {
 		t.Fatalf("probes = %+v", probes)
 	}
-	pc := probes[2]
+	pc := probes[1]
 	if pc.Endpoint != "player-context" || pc.OK || pc.StatusCode != 502 || pc.Code != "player-context-failed" || pc.RetryAfterSeconds != 25 || pc.Error == nil || pc.Error.Code != "network" {
 		t.Errorf("player-context probe = %+v", pc)
 	}
-	// The token probe minted the GVS token the download needs, bound to the
-	// session probe's visitorData.
-	if got := tokenFake.req; got.Scope != potoken.ScopeGVS || got.VisitorData != "vd" {
-		t.Errorf("token probe request = %+v, want GVS scope bound to the session's visitorData", got)
+	// The token probe asked for the stream token the adopted session's
+	// download mints: GVS scope for the video, under the session's
+	// visitorData. It runs after the context, whose token WaxSeal caches.
+	if got := tokenFake.req; got.Scope != potoken.ScopeGVS || got.VideoID != "dummyVideo0" || got.VisitorData != "vd" {
+		t.Errorf("token probe request = %+v, want GVS scope for dummyVideo0 under the session's visitorData", got)
 	}
-	if !sidecarProbesHealthy(probes[:2]) || sidecarProbesHealthy(probes) {
+	if !sidecarProbesHealthy([]doctorSidecarProbe{probes[0], probes[2]}) || sidecarProbesHealthy(probes) {
 		t.Error("a failed probe must make the report unhealthy")
 	}
 	if err := firstSidecarProbeError(probes); err != refusal {
 		t.Errorf("firstSidecarProbeError = %v, want the refusal itself", err)
 	}
 
-	// Without a session sidecar the token probe falls back to a player-scope
-	// request on the video ID: there is no visitorData to bind to.
+	// Without a WEB stream to mint for, the token probe asks for a player-scope
+	// token on the video ID, which proves the minter answers.
 	lone := &fakeTokenProvider{tok: "tok"}
 	probes = probeSidecars(context.Background(), sidecarProviders{token: lone}, "dummyVideo0", time.Minute)
 	if len(probes) != 1 || probes[0].Endpoint != "po-token" {
@@ -226,6 +231,25 @@ func TestProbeSidecars(t *testing.T) {
 	}
 	if lone.req.Scope != potoken.ScopePlayer || lone.req.VideoID != "dummyVideo0" {
 		t.Errorf("token probe request = %+v, want a player-scope request on the video", lone.req)
+	}
+
+	// A run forced onto the WEB client mints the video's stream token even with
+	// no session, so the probe asks for that.
+	web := &fakeTokenProvider{tok: "tok"}
+	probeSidecars(context.Background(), sidecarProviders{token: web, webStream: true}, "dummyVideo0", time.Minute)
+	if web.req.Scope != potoken.ScopeGVS || web.req.VideoID != "dummyVideo0" || web.req.VisitorData != "" {
+		t.Errorf("token probe request = %+v, want GVS scope for dummyVideo0", web.req)
+	}
+
+	// A session adopted for a native client streams no WEB, so its probe asks
+	// for no stream token either.
+	native := &fakeTokenProvider{tok: "tok"}
+	probeSidecars(context.Background(), sidecarProviders{
+		session: fakeSessionProvider{sess: potoken.Session{VisitorData: "vd"}},
+		token:   native,
+	}, "dummyVideo0", time.Minute)
+	if native.req.Scope != potoken.ScopePlayer || native.req.VideoID != "dummyVideo0" {
+		t.Errorf("token probe request = %+v, want a player-scope request on the video", native.req)
 	}
 
 	if got := probeSidecars(context.Background(), sidecarProviders{}, "dummyVideo0", time.Minute); len(got) != 0 {
@@ -873,6 +897,39 @@ func TestDoctorKeyingCaveats(t *testing.T) {
 			}
 			if len(notes) != 1 || notes[0].Code != string(noteDoctorCaveat) || !strings.Contains(notes[0].Detail, tc.want) {
 				t.Fatalf("notes = %v, want one doctor-caveat containing %q", notes, tc.want)
+			}
+		})
+	}
+}
+
+// A context with no po_token streams with a token from --potoken-url, which a
+// WaxSeal that sends none mints itself and YouTube caps on long videos. The
+// short check video cannot show that, so doctor says it.
+func TestDoctorStreamTokenCaveat(t *testing.T) {
+	const want = "the player context carried no po_token; WaxSeal 1.6.1 and earlier send none, and their stream tokens get long WEB streams capped at the one-minute preview, so update it"
+	for _, tc := range []struct {
+		name string
+		pc   fakeContextProvider
+		want string
+	}{
+		{"context without po_token", fakeContextProvider{}, want},
+		{"context with po_token", fakeContextProvider{pc: potoken.PlayerContext{POToken: "Q1RYVE9L"}}, ""},
+		// A refusal is its own failure line; it says nothing about the token.
+		{"refused context", fakeContextProvider{err: &waxtap.SidecarResponseError{StatusCode: 502, Code: "player-context-failed"}}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			probes := probeSidecars(context.Background(), sidecarProviders{context: tc.pc}, "dummyVideo0", time.Minute)
+			env := &appEnv{out: io.Discard, errOut: io.Discard, cfg: &appConfig{}, notes: &noteCollector{}}
+			noteSidecarStreamToken(env, probes)
+			notes := env.notesJSON()
+			if tc.want == "" {
+				if len(notes) != 0 {
+					t.Fatalf("notes = %v, want none", notes)
+				}
+				return
+			}
+			if len(notes) != 1 || notes[0].Code != string(noteDoctorCaveat) || notes[0].Detail != tc.want {
+				t.Fatalf("notes = %v, want one doctor-caveat reading %q", notes, tc.want)
 			}
 		})
 	}

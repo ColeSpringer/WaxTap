@@ -61,4 +61,4 @@ object.
 | `sidecar-write-failed` | the `--write-info-json` sidecar could not be written |
 | `unaltered-copy` | the output is a byte-for-byte copy of the source |
 | `watch-page-formats` | the format list came from the watch-page fallback, which needs no PO token |
-| `web-sources` | only one WEB identity source is configured, where a second could have helped |
+| `web-sources` | a WEB download without `--player-context-url` failed or came through the watch page; the context hands over the sidecar browser's stream URL and token |

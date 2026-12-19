@@ -27,7 +27,6 @@ func newInfoCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			noteUseBothWebSources(env)
 			// Build the selection from the same helpers download uses, so info
 			// answers "what would this request give me?" instead of only ever
 			// reporting the default pick. audioSelector also enforces the

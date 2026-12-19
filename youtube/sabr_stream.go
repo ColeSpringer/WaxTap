@@ -101,10 +101,13 @@ func (s *SABRStream) Open(ctx context.Context, progress func(bytesWritten, total
 }
 
 // PrimeToken mints the GVS PO token before Open so provider failures surface
-// while the caller can still use a fallback. The first Open consumes the token;
-// later opens, reloads, and refreshes mint a new one. It is a no-op when the
-// selected profile does not require a GVS token.
+// while the caller can still use a fallback. The first Open consumes the token.
+// It is a no-op when the selected profile does not require a GVS token, and
+// when the stream's context carried a token of its own, which Open sends.
 func (s *SABRStream) PrimeToken(ctx context.Context) error {
+	if s.ext.contextToken != "" {
+		return nil
+	}
 	token, err := s.client.fetchPOToken(ctx, s.ext.profile, s.ext.session, s.ext.video.ID, potoken.ScopeGVS, nil)
 	if err != nil {
 		return err
@@ -139,7 +142,7 @@ func (s *SABRStream) Format() format.Format {
 // the DRC variant. The same rendition at a new lastModified was re-encoded
 // between the two responses and is accepted, since nothing has been delivered
 // yet. A WEB-context extraction re-fetches a fresh attested context (not the
-// InnerTube chain) so the new URL, session, and GVS-token binding stay coherent
+// InnerTube chain) so the new URL, session, and stream token stay coherent
 // after the reload.
 func (s *SABRStream) reextract(ctx context.Context) (*Extraction, int, error) {
 	// buildSABRConfig read this index for the request that drew the reload.
@@ -213,6 +216,9 @@ func sameRendition(a, b rawFormat) bool {
 // buildSABRConfig assembles a sabr.Config for ext's format at formatIndex.
 // failure describes the token rejection that triggered a refresh, if any.
 // primed is an optional GVS token to reuse for the first build.
+//
+// The token sent is a fresh mint on a refresh, else primed, else the token
+// ext's context carried, else a fresh mint.
 func (c *Client) buildSABRConfig(ctx context.Context, ext *Extraction, formatIndex int, failure *potoken.HTTPFailure, primed *potoken.Response) (sabr.Config, error) {
 	rf, ok := ext.rawFormatByIndex(formatIndex)
 	if !ok {
@@ -222,9 +228,11 @@ func (c *Client) buildSABRConfig(ctx context.Context, ext *Extraction, formatInd
 		return sabr.Config{}, fmt.Errorf("%w: SABR format has no serverAbrStreamingUrl", waxerr.ErrExtractionFailed)
 	}
 
-	// The SABR streamerContext carries the raw GVS PO token bytes. A refresh
-	// always mints a new token.
+	// The SABR streamerContext carries the raw GVS PO token bytes.
 	token := primed
+	if token == nil && failure == nil && ext.contextToken != "" {
+		token = &potoken.Response{Token: ext.contextToken}
+	}
 	if failure != nil || token == nil {
 		fresh, err := c.fetchPOToken(ctx, ext.profile, ext.session, ext.video.ID, potoken.ScopeGVS, failure)
 		if err != nil {

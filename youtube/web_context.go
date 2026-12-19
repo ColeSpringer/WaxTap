@@ -21,7 +21,8 @@ func (c *Client) WebContextConfigured() bool { return c.webContext != nil }
 // ExtractWebContext builds an Extraction from an attested /player streaming
 // context supplied by the configured PlayerContextProvider. The result uses the
 // normal SABR resolution and download path: buildSABRConfig descrambles the
-// URL's n parameter and mints a GVS PO token bound to the context's visitorData.
+// URL's n parameter and streams with the context's own token, minting a GVS PO
+// token only when the context carries none.
 //
 // videoID identifies the video to the provider and is stored on the returned
 // Extraction so a SABR reload can re-fetch a fresh context (see
@@ -108,6 +109,7 @@ func (c *Client) ExtractWebContext(ctx context.Context, videoID string) (*Extrac
 		ustreamerConfig: pc.UstreamerConfig,
 		playerURL:       pc.PlayerURL, // pin the n-descramble to the context's base.js
 		webContext:      true,
+		contextToken:    pc.POToken,
 		identityGen:     c.resetSeq.Load(),
 		contextGen:      pc.Generation,
 	}, nil

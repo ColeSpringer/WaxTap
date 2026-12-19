@@ -231,8 +231,8 @@ func New(cfg Config) *Client {
 	// A static session is already resolved, so seed its cookies and store its
 	// visitorData now. New cannot return an error, so adoption failures are stored
 	// in adoptErr and surfaced by Extract. An empty visitorData must fail because
-	// it breaks GVS content_binding coherence and prevents learnVisitorData from
-	// recovering after the source is marked as adopted.
+	// it breaks coherence with the attesting browser and prevents learnVisitorData
+	// from recovering after the source is marked as adopted.
 	if c.staticSession != nil {
 		if c.staticSession.VisitorData == "" {
 			c.adoptErr = errors.New("adopted session has an empty visitorData")

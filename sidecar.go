@@ -41,9 +41,10 @@ func WithSidecarAPIKey(key string) SidecarOption {
 // WithSidecarTimeout bounds each HTTP request a sidecar provider makes, /report
 // included. Zero or negative selects the default, 60 s, sized for WaxSeal's
 // documented first call after a relaunch: launch, attestation, and a streaming
-// proof (10 to 30 s), then the 12 s separation window. A wait the sidecar asks
-// for through Retry-After is not counted against it; the caller's context is,
-// and on the player-context provider Timeouts.WebContext bounds the whole call.
+// proof (10 to 30 s), then the context or token asked for. A wait the sidecar
+// asks for through Retry-After is not counted against it; the caller's context
+// is, and on the player-context provider Timeouts.WebContext bounds the whole
+// call.
 // [PingSidecar] takes it as given too; only its default differs, see there.
 func WithSidecarTimeout(d time.Duration) SidecarOption {
 	return func(c *sidecarConfig) { c.timeout = d }
@@ -77,6 +78,12 @@ func applySidecarOptionsDefault(opts []SidecarOption, def time.Duration) sidecar
 // appended only when absent. A bad URL returns an error. Plug the result into
 // [Options.POTokenProvider].
 //
+// Both scopes bind the video ID. For a gvs request WaxSeal then answers with
+// the token its browser streams the video with, which streams past the preview
+// where a token from its own attestation gets about the first minute. A
+// request that carries a [potoken.Request] Failure sends bypass_cache, so the
+// sidecar mints a new token instead of returning the cached one that failed.
+//
 // The provider uses a dedicated no-redirect client bounded by
 // [WithSidecarTimeout] (60 s by default) that ignores [Options.HTTPClient]: a PO
 // token is IP-bound, so the mint and the stream must share egress, and
@@ -96,7 +103,8 @@ func NewSidecarPOTokenProvider(baseURL string, opts ...SidecarOption) (POTokenPr
 // the opt-in WEB SABR audio path. It POSTs video_id to <baseURL>/player-context
 // (base or full endpoint accepted). A bad URL returns an error. Plug the result
 // into [Options.PlayerContextProvider]; [New] requires a POTokenProvider alongside
-// it because the WEB stream binds a GVS PO token to the context's visitorData.
+// it. The stream sends the context's own po_token, and mints one through the
+// POTokenProvider when the context carries none or YouTube rejects it.
 //
 // Each request is bounded by [WithSidecarTimeout] (60 s by default) and the call
 // as a whole by [Timeouts.WebContext]. Like the token provider it ignores
@@ -527,7 +535,7 @@ const SidecarCodeVideoUnavailable = "video-unavailable"
 const (
 	// defaultSidecarTimeout bounds one sidecar request when no option says
 	// otherwise. WaxSeal's first call after a relaunch costs 10 to 30 s of launch,
-	// attestation, and a streaming proof, then a 12 s separation window.
+	// attestation, and a streaming proof before the call's own work.
 	defaultSidecarTimeout = 60 * time.Second
 	// sidecarRetryMaxWait is the longest stated wait WaxTap sleeps through. Past
 	// it the refusal is reported with the wait attached, so the caller (the
@@ -943,8 +951,7 @@ func (e *SidecarResponseError) Unwrap() error {
 // HTTP server. It posts a JSON body containing content_binding to the endpoint and
 // maps the returned poToken/expiresAt onto a potoken.Response.
 //
-// The content binding is scope-specific: a player-scope token binds to the video
-// ID; a GVS (stream) token binds to the session's visitor-data string.
+// The content binding is the video ID for both scopes.
 //
 // Token traffic uses a dedicated HTTP client, never WaxTap's shared client: the
 // provider is typically a localhost sidecar that must not be proxied, and full
@@ -967,12 +974,14 @@ func newBgutilProvider(endpoint, apiKey string, timeout time.Duration) *bgutilPr
 }
 
 // bgutilRequest and bgutilResponse mirror the bgutil /get_pot wire contract.
-// Scope names what the binding is (player: a video ID; gvs: visitor data).
-// WaxSeal namespaces its token cache by it; bgutil ignores it. It is always
-// set: contentBinding refuses every scope it cannot name.
+// Scope names the token's use: WaxSeal answers a gvs request bound to a video
+// with its browser's stream token for the video and namespaces its cache by
+// scope; bgutil ignores it. It is always set: contentBinding refuses every scope
+// it cannot name. BypassCache asks for a new token instead of the cached one.
 type bgutilRequest struct {
 	ContentBinding string `json:"content_binding"`
 	Scope          string `json:"scope"`
+	BypassCache    bool   `json:"bypass_cache,omitempty"`
 }
 
 type bgutilResponse struct {
@@ -981,7 +990,9 @@ type bgutilResponse struct {
 	ExpiresAt      string `json:"expiresAt"`
 }
 
-// ProvidePOToken requests a scope-bound token from the configured sidecar.
+// ProvidePOToken requests a scope-bound token from the configured sidecar. A
+// refresh (req.Failure set) bypasses the sidecar's cache, which would otherwise
+// hand back the token YouTube just rejected.
 func (p *bgutilProvider) ProvidePOToken(ctx context.Context, req potoken.Request) (potoken.Response, error) {
 	binding, scope, err := contentBinding(req)
 	if err != nil {
@@ -989,7 +1000,7 @@ func (p *bgutilProvider) ProvidePOToken(ctx context.Context, req potoken.Request
 	}
 	var out bgutilResponse
 	if err := sidecarCall(ctx, p.http, http.MethodPost, p.endpoint, "bgutil PO-token server", p.apiKey,
-		bgutilRequest{ContentBinding: binding, Scope: scope}, &out); err != nil {
+		bgutilRequest{ContentBinding: binding, Scope: scope, BypassCache: req.Failure != nil}, &out); err != nil {
 		return potoken.Response{}, err
 	}
 	if out.POToken == "" {
@@ -1002,25 +1013,21 @@ func (p *bgutilProvider) ProvidePOToken(ctx context.Context, req potoken.Request
 }
 
 // contentBinding selects the bgutil content_binding for the token scope, and the
-// scope's own wire name: a player token binds to the video ID; a GVS (stream)
-// token binds to the raw visitor-data string. Other scopes are unsupported by
-// this provider.
+// scope's own wire name: both scopes bind the video ID. A GVS request bound to
+// visitor data would get a token of the sidecar's own attestation, which
+// YouTube caps at the preview, so one that names no video is refused. Other
+// scopes are unsupported by this provider.
 //
 // The wire name is potoken.Scope.String(), which is the vocabulary that package
 // defines and ParseScope reads back; spelling it here again would be a second
 // source of truth for someone else's names.
 func contentBinding(req potoken.Request) (binding, scope string, err error) {
 	switch req.Scope {
-	case potoken.ScopePlayer:
+	case potoken.ScopePlayer, potoken.ScopeGVS:
 		if req.VideoID == "" {
-			return "", "", fmt.Errorf("bgutil: player PO token requested without a video ID")
+			return "", "", fmt.Errorf("bgutil: %s PO token requested without a video ID", req.Scope)
 		}
 		return req.VideoID, req.Scope.String(), nil
-	case potoken.ScopeGVS:
-		if req.VisitorData == "" {
-			return "", "", fmt.Errorf("bgutil: GVS PO token requested without visitor data")
-		}
-		return req.VisitorData, req.Scope.String(), nil
 	default:
 		return "", "", fmt.Errorf("bgutil: unsupported PO-token scope %q", req.Scope)
 	}
@@ -1083,14 +1090,16 @@ type playerContextRequest struct {
 }
 
 // playerContextResponse mirrors the WaxSeal /player-context wire contract
-// (snake_case). Metadata and the richer per-format fields may be absent on older
-// servers; their zero values allow a video-ID filename, unknown duration, and
-// selection without quality metadata.
+// (snake_case). Metadata, po_token, and the richer per-format fields may be
+// absent on older servers; their zero values allow a video-ID filename, unknown
+// duration, a stream token minted through the token provider, and selection
+// without quality metadata.
 type playerContextResponse struct {
 	PlayabilityStatus            string                       `json:"playability_status"`
 	PlayerURL                    string                       `json:"player_url"`
 	ServerAbrStreamingURL        string                       `json:"server_abr_streaming_url"`
 	VideoPlaybackUstreamerConfig string                       `json:"video_playback_ustreamer_config"`
+	POToken                      string                       `json:"po_token"`
 	VisitorData                  string                       `json:"visitor_data"`
 	UserAgent                    string                       `json:"user_agent"`
 	ClientVersion                string                       `json:"client_version"`
@@ -1193,6 +1202,7 @@ func (p *playerContextProvider) ProvidePlayerContext(ctx context.Context, videoI
 		ServerAbrURL:    out.ServerAbrStreamingURL,
 		PlayerURL:       out.PlayerURL,
 		UstreamerConfig: out.VideoPlaybackUstreamerConfig,
+		POToken:         out.POToken,
 		VisitorData:     out.VisitorData,
 		UserAgent:       strings.TrimSpace(out.UserAgent),
 		ClientVersion:   out.ClientVersion,

@@ -638,6 +638,69 @@ func TestFacade_InfoResolvedSABRSkipsTokenMint(t *testing.T) {
 	}
 }
 
+// TestFacade_StreamTokenMintGetsTheHandoffBudget: WaxSeal answers a video's
+// stream token by playing the video, the work a context costs, so the mint a
+// SABR stream is primed with runs under Timeouts.WebContext, not the resolve
+// budget: a mint the resolve budget would cut finishes, and one past the
+// handoff budget is cut.
+func TestFacade_StreamTokenMintGetsTheHandoffBudget(t *testing.T) {
+	initBytes, mediaBytes := []byte("INIT-SEG-"), []byte("MEDIA-SEGMENT-1-DATA")
+	rt := roundTripFn(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/v1/player"):
+			return resp(http.StatusOK, []byte(sabrPlayerJSON)), nil
+		case strings.Contains(r.URL.Path, "/videoplayback"):
+			return resp(http.StatusOK, fSabrHappyBody(initBytes, mediaBytes)), nil
+		}
+		return resp(http.StatusNotFound, nil), nil // sts discovery is best-effort
+	})
+	slowGVS := potoken.ProviderFunc(func(ctx context.Context, req potoken.Request) (potoken.Response, error) {
+		if req.Scope == potoken.ScopeGVS {
+			select {
+			case <-time.After(200 * time.Millisecond):
+			case <-ctx.Done():
+				return potoken.Response{}, ctx.Err()
+			}
+		}
+		return potoken.Response{Token: "QUJDREVG"}, nil
+	})
+	download := func(t *testing.T, timeouts waxtap.Timeouts) ([]byte, error) {
+		t.Helper()
+		c, err := waxtap.New(waxtap.Options{
+			HTTPClient:      &http.Client{Transport: rt},
+			Client:          "web",
+			POTokenProvider: slowGVS,
+			Timeouts:        timeouts,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		_, err = c.Download(context.Background(), waxtap.Request{
+			URL:         "dummyVideo0",
+			NoFallback:  true,
+			ProcessSpec: waxtap.ProcessSpec{Output: waxtap.ToWriter(&buf)},
+		})
+		return buf.Bytes(), err
+	}
+
+	t.Run("not the resolve budget", func(t *testing.T) {
+		got, err := download(t, waxtap.Timeouts{Resolve: 50 * time.Millisecond, WebContext: 5 * time.Second})
+		if err != nil {
+			t.Fatalf("the stream-token mint must not be charged to the 50ms resolve budget: %v", err)
+		}
+		if want := append(append([]byte{}, initBytes...), mediaBytes...); !bytes.Equal(got, want) {
+			t.Errorf("delivered = %q, want %q", got, want)
+		}
+	})
+	t.Run("the handoff budget", func(t *testing.T) {
+		_, err := download(t, waxtap.Timeouts{Resolve: 5 * time.Second, WebContext: 50 * time.Millisecond})
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("err = %v, want the 50ms handoff budget to cut the 200ms mint", err)
+		}
+	})
+}
+
 // TestFacade_ForcedWebCapReportsIncompleteWithoutWatchPageRetry verifies that a
 // forced WEB client does not retry the equivalent WEB watch-page path.
 func TestFacade_ForcedWebCapReportsIncompleteWithoutWatchPageRetry(t *testing.T) {
@@ -1043,6 +1106,71 @@ func TestFacade_WebContextPresentsTheContextUserAgent(t *testing.T) {
 				t.Errorf("SABR User-Agent = %q, want WaxTap's own identity: the context stated none", agents[0])
 			}
 		})
+	}
+}
+
+// TestFacade_WebContextStreamsWithTheContextToken: a context that carries its
+// stream token delivers over WEB_CONTEXT with that token even when the token
+// provider mints nothing, because the provider is not asked.
+func TestFacade_WebContextStreamsWithTheContextToken(t *testing.T) {
+	initBytes, mediaBytes := []byte("INIT-SEG-"), []byte("MEDIA-SEGMENT-1-DATA")
+	umpBody := fSabrHappyBody(initBytes, mediaBytes)
+	var mu sync.Mutex
+	var bodies [][]byte
+	rt := roundTripFn(func(r *http.Request) (*http.Response, error) {
+		if strings.Contains(r.URL.Path, "/videoplayback") {
+			b, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			bodies = append(bodies, b)
+			mu.Unlock()
+			return resp(http.StatusOK, umpBody), nil
+		}
+		return resp(http.StatusNotFound, nil), nil
+	})
+	ctxt := iosPlayerContext()
+	ctxt.POToken = "Q1RYVE9L" // base64 of CTXTOK
+	var asked atomic.Int32
+	deadPO := potoken.ProviderFunc(func(context.Context, potoken.Request) (potoken.Response, error) {
+		asked.Add(1)
+		return potoken.Response{}, nil // mints nothing usable
+	})
+	c, err := waxtap.New(waxtap.Options{
+		HTTPClient: &http.Client{Transport: rt},
+		PlayerContextProvider: potoken.PlayerContextProviderFunc(
+			func(context.Context, string) (potoken.PlayerContext, error) { return ctxt, nil },
+		),
+		POTokenProvider: deadPO,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	res, err := c.Download(context.Background(), waxtap.Request{
+		URL:         "dummyVideo0",
+		NoFallback:  true,
+		ProcessSpec: waxtap.ProcessSpec{Output: waxtap.ToWriter(&buf)},
+	})
+	if err != nil {
+		t.Fatalf("download: %v", err)
+	}
+	if res.Client != "WEB_CONTEXT" {
+		t.Errorf("Result.Client = %q, want WEB_CONTEXT", res.Client)
+	}
+	if want := append(append([]byte{}, initBytes...), mediaBytes...); !bytes.Equal(buf.Bytes(), want) {
+		t.Errorf("delivered = %q, want %q", buf.Bytes(), want)
+	}
+	if n := asked.Load(); n != 0 {
+		t.Errorf("token provider asked %d times, want 0", n)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bodies) == 0 {
+		t.Fatal("no SABR request reached the origin")
+	}
+	for i, b := range bodies {
+		if got := fSabrRequestToken(t, b); got != "CTXTOK" {
+			t.Errorf("SABR request %d token = %q, want the context's CTXTOK", i, got)
+		}
 	}
 }
 
@@ -1560,6 +1688,42 @@ func TestFacade_StreamProcessedCopyCountsItsBytes(t *testing.T) {
 	if got.Total != info.ContentLength || got.Total == 0 {
 		t.Errorf("terminal Total = %d, want the content length %d", got.Total, info.ContentLength)
 	}
+}
+
+// fSabrRequestToken reads the PO token a SABR request body carries:
+// streamer_context (19) po_token (2), empty when it sent none.
+func fSabrRequestToken(t *testing.T, body []byte) string {
+	t.Helper()
+	return string(fProtoBytes(t, fProtoBytes(t, body, 19), 2))
+}
+
+// fProtoBytes returns the first length-delimited field num at one message
+// level, or nil when it is absent.
+func fProtoBytes(t *testing.T, b []byte, num protowire.Number) []byte {
+	t.Helper()
+	for len(b) > 0 {
+		n, typ, l := protowire.ConsumeTag(b)
+		if l < 0 {
+			t.Fatalf("bad protobuf tag: %v", protowire.ParseError(l))
+		}
+		b = b[l:]
+		if typ == protowire.BytesType {
+			v, vl := protowire.ConsumeBytes(b)
+			if vl < 0 {
+				t.Fatalf("bad protobuf field %d: %v", n, protowire.ParseError(vl))
+			}
+			if n == num {
+				return v
+			}
+			b = b[vl:]
+			continue
+		}
+		if l = protowire.ConsumeFieldValue(n, typ, b); l < 0 {
+			t.Fatalf("bad protobuf field %d: %v", n, protowire.ParseError(l))
+		}
+		b = b[l:]
+	}
+	return nil
 }
 
 // Test-only HTTP and UMP helpers.

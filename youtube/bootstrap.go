@@ -43,8 +43,8 @@ var visitorDataRe = regexp.MustCompile(`"(?:visitorData|VISITOR_DATA)"\s*:\s*"([
 // to synthetic visitorData.
 //
 // The error is non-nil under adoption, where a failed adoption is fatal because
-// falling back to a random synthetic visitorData would send the wrong
-// content_binding to the PO-token minter and guarantee a GVS mismatch, and when
+// falling back to a random synthetic visitorData would stream under an identity
+// the PO-token minter never attested, and when
 // the bootstrap's dial to a configured proxy fails (httpx.IsProxyConnect), which
 // no later request in the run could survive. Every other bootstrap failure is
 // best-effort and never returns an error.

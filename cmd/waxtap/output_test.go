@@ -373,8 +373,8 @@ func TestClassifyError_NewCodesAndHints(t *testing.T) {
 		t.Errorf("rename output error = %+v, want io/10 with the output-directory hint", c)
 	}
 	cipher := fmt.Errorf("descramble: %w", waxtap.ErrCipherSolve)
-	if c := classifyError(cipher); c.code != "cipher-solve" || c.exitCode != 4 || !strings.Contains(c.hint, "attested identity") {
-		t.Errorf("cipher solve = %+v, want cipher-solve/4 with attested-identity hint", c)
+	if c := classifyError(cipher); c.code != "cipher-solve" || c.exitCode != 4 || !strings.Contains(c.hint, "--player-context-url") {
+		t.Errorf("cipher solve = %+v, want cipher-solve/4 with the player-context hint", c)
 	}
 	rfe := &waxtap.RequestedFormatError{Selector: "itag(999)", Itags: []int{140, 251}}
 	c := classifyError(rfe)

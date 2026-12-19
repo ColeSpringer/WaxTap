@@ -667,7 +667,7 @@ func TestClampedSecondsSaturates(t *testing.T) {
 // through envOverlay and coalesceDuration, the two functions resolution uses.
 func TestTimeoutDefaults(t *testing.T) {
 	if defaultWebContextTimeout != 60*time.Second {
-		t.Errorf("defaultWebContextTimeout = %v, want 60s: WaxSeal's first context after a relaunch costs up to 30s plus a 12s separation window, and one honoured Retry-After must fit", defaultWebContextTimeout)
+		t.Errorf("defaultWebContextTimeout = %v, want 60s: WaxSeal's first context after a relaunch costs up to 30s plus the page play, and one honoured Retry-After must fit", defaultWebContextTimeout)
 	}
 	if defaultSidecarTimeout != 60*time.Second {
 		t.Errorf("defaultSidecarTimeout = %v, want 60s", defaultSidecarTimeout)
@@ -682,6 +682,25 @@ func TestTimeoutDefaults(t *testing.T) {
 	}
 	if got := coalesceDuration(defaultSidecarTimeout, nil, nil); got != 60*time.Second {
 		t.Errorf("unset resolves to %v, want the default", got)
+	}
+}
+
+// TestSidecarProvidersWebStream: only a run forced onto a WEB-family client
+// mints a stream token at download, so only it has doctor's token probe ask
+// for one.
+func TestSidecarProvidersWebStream(t *testing.T) {
+	for _, tc := range []struct {
+		client string
+		want   bool
+	}{{"web", true}, {"WEB", true}, {"web_embedded", true}, {"", false}, {"visionos", false}} {
+		a := appConfig{potokenURL: "http://127.0.0.1:4416", client: tc.client}
+		sc, err := a.sidecarProviders()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sc.webStream != tc.want {
+			t.Errorf("client %q: webStream = %v, want %v", tc.client, sc.webStream, tc.want)
+		}
 	}
 }
 

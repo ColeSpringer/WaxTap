@@ -729,6 +729,15 @@ func requestFormatID(t *testing.T, body []byte) (itag, lmt uint64, xtags string)
 	return itag, lmt, string(x)
 }
 
+// requestPOToken reads the PO token a captured SABR request carries:
+// streamer_context (19) po_token (2). Nil when the request sent none.
+func requestPOToken(t *testing.T, body []byte) []byte {
+	t.Helper()
+	_, sc, _ := pbField(t, body, 19)
+	_, pot, _ := pbField(t, sc, 2)
+	return pot
+}
+
 // requestDRCEnabled reports whether a captured SABR request sets
 // client_abr_state (1) drc_enabled (46).
 func requestDRCEnabled(t *testing.T, body []byte) bool {
@@ -837,9 +846,9 @@ func TestSABR_WebContextReloadRepinsTriple(t *testing.T) {
 		pc := sampleContext()
 		pc.ServerAbrURL = "https://rr3.googlevideo.com/videoplayback?expire=1781138473&sabr=1" // no n to descramble
 		aac := pc.AudioFormats[1]
-		pc.AudioFormats, pc.Generation = []potoken.PlayerContextFormat{selected, aac}, 1
+		pc.AudioFormats, pc.Generation, pc.POToken = []potoken.PlayerContextFormat{selected, aac}, 1, "Q1RYLTE=" // "CTX-1"
 		if calls > 1 {
-			pc.AudioFormats, pc.Generation = []potoken.PlayerContextFormat{drc, vb, selected, aac}, 2
+			pc.AudioFormats, pc.Generation, pc.POToken = []potoken.PlayerContextFormat{drc, vb, selected, aac}, 2, "Q1RYLTI=" // "CTX-2"
 		}
 		return pc, nil
 	})
@@ -859,10 +868,11 @@ func TestSABR_WebContextReloadRepinsTriple(t *testing.T) {
 		return fixtureResp(http.StatusOK, bodies[len(reqs)-1]), nil
 	}
 	// fakeResolver offers no player inspection, so nothing fetches base.js.
+	fp := &fakeProvider{resp: potoken.Response{Token: "QUJDREVG"}}
 	c := New(Config{
 		HTTP:                  fastTransport(roundTripFunc(rt)),
 		Resolver:              &fakeResolver{},
-		POTokenProvider:       &fakeProvider{resp: potoken.Response{Token: "QUJDREVG"}},
+		POTokenProvider:       fp,
 		PlayerContextProvider: pcp,
 	})
 
@@ -893,6 +903,128 @@ func TestSABR_WebContextReloadRepinsTriple(t *testing.T) {
 	}
 	if gen := plan.SABR.ContextGeneration(); gen != 2 {
 		t.Errorf("ContextGeneration = %d, want 2 (the context that streamed)", gen)
+	}
+	// Each request carries the token of the context its URL came from.
+	if got := string(requestPOToken(t, reqs[0])); got != "CTX-1" {
+		t.Errorf("first request token = %q, want the first context's CTX-1", got)
+	}
+	if got := string(requestPOToken(t, reqs[1])); got != "CTX-2" {
+		t.Errorf("post-reload token = %q, want the fresh context's CTX-2", got)
+	}
+	if fp.calls != 0 {
+		t.Errorf("token provider calls = %d, want 0: both contexts carried a token", fp.calls)
+	}
+}
+
+// webContextSABRClient serves ExtractWebContext pc and answers SABR POSTs with
+// bodies in order, recording each request body.
+func webContextSABRClient(t *testing.T, pc potoken.PlayerContext, prov potoken.Provider, bodies ...[]byte) (*Client, *[][]byte) {
+	t.Helper()
+	var reqs [][]byte
+	rt := func(r *http.Request) (*http.Response, error) {
+		if !strings.Contains(r.URL.Path, "/videoplayback") {
+			t.Errorf("unexpected request: %s", r.URL)
+			return fixtureResp(http.StatusNotFound, nil), nil
+		}
+		body, _ := io.ReadAll(r.Body)
+		reqs = append(reqs, body)
+		if len(reqs) > len(bodies) {
+			t.Errorf("unexpected SABR POST #%d", len(reqs)-1)
+			return fixtureResp(http.StatusInternalServerError, nil), nil
+		}
+		return fixtureResp(http.StatusOK, bodies[len(reqs)-1]), nil
+	}
+	pc.ServerAbrURL = "https://rr3.googlevideo.com/videoplayback?expire=1781138473&sabr=1" // no n to descramble
+	c := New(Config{
+		HTTP:                  fastTransport(roundTripFunc(rt)),
+		Resolver:              &fakeResolver{},
+		POTokenProvider:       prov,
+		PlayerContextProvider: potoken.PlayerContextProviderFunc(func(context.Context, string) (potoken.PlayerContext, error) { return pc, nil }),
+	})
+	return c, &reqs
+}
+
+// openWebContext extracts, resolves, primes, and reads the stream the way the
+// facade does, returning the bytes it delivered.
+func openWebContext(t *testing.T, c *Client) []byte {
+	t.Helper()
+	ctx := context.Background()
+	ext, err := c.ExtractWebContext(ctx, "dummyVideo0")
+	if err != nil {
+		t.Fatalf("ExtractWebContext: %v", err)
+	}
+	plan, err := c.Resolve(ctx, ext, 0)
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if err := plan.SABR.PrimeToken(ctx); err != nil {
+		t.Fatalf("prime: %v", err)
+	}
+	rc, _, err := plan.SABR.Open(ctx, nil)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer rc.Close()
+	got, err := io.ReadAll(rc)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	return got
+}
+
+// TestSABR_WebContextStreamsWithItsOwnToken: a context that carries its stream
+// token is streamed with it and the token provider is never asked, so no other
+// download's context can hand this one its token.
+func TestSABR_WebContextStreamsWithItsOwnToken(t *testing.T) {
+	// The tokens are base64 of CTXTOK and MINTED.
+	pc := sampleContext()
+	pc.POToken = "Q1RYVE9L"
+	rp := &recordingProvider{resp: potoken.Response{Token: "TUlOVEVE"}}
+	c, reqs := webContextSABRClient(t, pc, rp, sabrHappyBody([]byte("I7-"), []byte("M7-1")))
+
+	if got := openWebContext(t, c); string(got) != "I7-M7-1" {
+		t.Errorf("streamed bytes = %q, want I7-M7-1", got)
+	}
+	if len(rp.reqs) != 0 {
+		t.Errorf("token requests = %+v, want none: the context carried its token", rp.reqs)
+	}
+	if len(*reqs) != 1 {
+		t.Fatalf("SABR POSTs = %d, want 1", len(*reqs))
+	}
+	if got := string(requestPOToken(t, (*reqs)[0])); got != "CTXTOK" {
+		t.Errorf("request token = %q, want the context's CTXTOK", got)
+	}
+}
+
+// TestSABR_WebContextRefreshMintsForTheVideo: a context token YouTube rejects
+// is replaced through the token provider, asked for the video with the
+// rejection attached, and the retry sends the new token.
+func TestSABR_WebContextRefreshMintsForTheVideo(t *testing.T) {
+	// The tokens are base64 of CTXTOK and FRESH1.
+	pc := sampleContext()
+	pc.POToken = "Q1RYVE9L"
+	rp := &recordingProvider{resp: potoken.Response{Token: "RlJFU0gx"}}
+	c, reqs := webContextSABRClient(t, pc, rp,
+		umpFrame(tPartStreamProtection, pbStreamProtection(3)), // ATTESTATION_REQUIRED
+		sabrHappyBody([]byte("I8-"), []byte("M8-1")))
+
+	if got := openWebContext(t, c); string(got) != "I8-M8-1" {
+		t.Errorf("streamed bytes = %q, want I8-M8-1", got)
+	}
+	if len(rp.reqs) != 1 {
+		t.Fatalf("token requests = %d, want 1 (the refresh)", len(rp.reqs))
+	}
+	if got := rp.reqs[0]; got.Scope != potoken.ScopeGVS || got.VideoID != "dummyVideo0" || got.Failure == nil || got.VisitorData != pc.VisitorData {
+		t.Errorf("refresh request = %+v, want a GVS request for dummyVideo0 under the context's visitor data, carrying the failure", got)
+	}
+	if len(*reqs) != 2 {
+		t.Fatalf("SABR POSTs = %d, want 2 (rejected, then refreshed)", len(*reqs))
+	}
+	if got := string(requestPOToken(t, (*reqs)[0])); got != "CTXTOK" {
+		t.Errorf("first request token = %q, want the context's CTXTOK", got)
+	}
+	if got := string(requestPOToken(t, (*reqs)[1])); got != "FRESH1" {
+		t.Errorf("refreshed request token = %q, want the minted FRESH1", got)
 	}
 }
 

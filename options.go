@@ -71,11 +71,11 @@ type Options struct {
 	// attested /player streaming context (from an external attesting browser such
 	// as WaxSeal) that WaxTap streams Go-side. When set, WaxTap tries the WEB
 	// context first (even over a forced Client, whose chain stays the fallback)
-	// and falls back to the normal extraction chain on a context failure. It
-	// needs a GVS PO-token provider too (the stream binds a GVS token to the
-	// context's visitorData); New rejects a configuration without one, because
-	// the token mint happens at SABR setup, past the fallback boundary. Nil
-	// leaves WaxTap on its default chain.
+	// and falls back to the normal extraction chain on a context failure. The
+	// stream sends the context's own token; it needs a GVS PO-token provider too,
+	// to mint one when a context carries none and to replace one YouTube rejects.
+	// New rejects a configuration without one rather than failing each download.
+	// Nil leaves WaxTap on its default chain.
 	//
 	// A provider that also implements [potoken.SessionInvalidator] is told when
 	// its contexts keep delivering capped streams, so it can retire the session
@@ -165,11 +165,12 @@ type Timeouts struct {
 	// URL does no I/O, so the deadline is checked on entry: an expired budget
 	// is reported there rather than passing through unobserved.
 	Resolve time.Duration
-	// WebContext bounds one attested handoff, a /player-context call or the
-	// /session resolution an extraction runs ahead of its own budget, including
-	// the wait the sidecar asks for and the one retry; mid-stream re-fetches
-	// included. Enumeration resolves its session inline instead and is bounded
-	// only by the caller's context.
+	// WebContext bounds one attested handoff, including the wait the sidecar
+	// asks for and the one retry: a /player-context call (mid-stream re-fetches
+	// included), the /session resolution an extraction runs ahead of its own
+	// budget, or the GVS token a SABR stream mints before it opens, which can
+	// cost the sidecar the same page play. Enumeration resolves its session
+	// inline instead and is bounded only by the caller's context.
 	WebContext   time.Duration
 	SponsorBlock time.Duration // SponsorBlock fetch (see also SponsorBlock.Timeout)
 	// Stall bounds the wait for the next byte of a transfer: a request whose

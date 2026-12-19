@@ -378,8 +378,8 @@ func TestOpenAttestationRequired(t *testing.T) {
 }
 
 // TestOpenAttestationPendingNoMetadataIsError covers a status-2 (PENDING) stream
-// that ends without an end segment or content length. The error remains
-// token-neutral because changing the token does not affect this limit.
+// that ends without an end segment or content length. It is an incomplete
+// stream, not a PO-token error, so the caller can fall back.
 func TestOpenAttestationPendingNoMetadataIsError(t *testing.T) {
 	resp := concat(
 		umpFrame(partStreamProtection, marshalStreamProtectionStatus(StreamProtectionStatus{Status: 2})),
@@ -401,17 +401,17 @@ func TestOpenAttestationPendingNoMetadataIsError(t *testing.T) {
 		t.Fatalf("err = %v, want ErrIncompleteStream (status-2 partial, no completion metadata)", err)
 	}
 	if errors.Is(err, waxerr.ErrNeedsPOToken) {
-		t.Error("status-2 cap must not classify as a PO-token error (token is proven irrelevant)")
+		t.Error("status-2 cap must classify as an incomplete stream, not a PO-token error")
 	}
 	if !strings.Contains(err.Error(), "attestation-pending") {
 		t.Errorf("err = %q, want it to name attestation-pending", err)
 	}
 }
 
-// TestOpenAttestationPendingCapIsTokenNeutral covers a status-2 stream that sends
-// an initial burst of media and then stops making progress. The error must not
-// blame the token.
-func TestOpenAttestationPendingCapIsTokenNeutral(t *testing.T) {
+// TestOpenAttestationPendingCapIsIncomplete covers a status-2 stream that sends
+// an initial burst of media and then stops making progress. It is an incomplete
+// stream, not a PO-token error, so the caller can fall back.
+func TestOpenAttestationPendingCapIsIncomplete(t *testing.T) {
 	status2 := umpFrame(partStreamProtection, marshalStreamProtectionStatus(StreamProtectionStatus{Status: 2}))
 	resp1 := concat(
 		status2,
@@ -434,7 +434,7 @@ func TestOpenAttestationPendingCapIsTokenNeutral(t *testing.T) {
 		t.Fatalf("err = %v, want ErrIncompleteStream (capped delivery under status 2)", err)
 	}
 	if errors.Is(err, waxerr.ErrNeedsPOToken) {
-		t.Error("capped delivery must not classify as a PO-token error (token is proven irrelevant)")
+		t.Error("capped delivery must classify as an incomplete stream, not a PO-token error")
 	}
 	if !strings.Contains(err.Error(), "stalled at segment 3 of 4") {
 		t.Errorf("err = %q, want the stall position retained", err)

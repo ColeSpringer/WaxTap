@@ -34,8 +34,9 @@ every candidate that failed before one passed.
 | 10 | local I/O failure |
 
 Forced iOS delivery is best-effort: a small range can pass while a longer
-download later fails with exit 7. Full WEB delivery requires a GVS token plus
-an attested `/player-context` or adopted `/session`.
+download later fails with exit 7. Full WEB delivery requires the stream token
+the attesting browser plays the video with (see
+[PO tokens and sidecars](#po-tokens-and-sidecars)).
 
 ### 2. Capture artifacts
 
@@ -226,18 +227,28 @@ compiled player.
 
 WaxTap does not ship a PO-token generator. Library users supply
 `Options.POTokenProvider`; the CLI uses a bgutil-compatible `--potoken-url`. The
-request carries `content_binding` and `scope` (`player` or `gvs`); WaxSeal
-namespaces its cache by the scope and bgutil ignores it.
+request carries `content_binding` and `scope` (`player` or `gvs`); bgutil
+ignores the scope.
 
 Supported scopes:
 
 - `player`: sent in the `/player` request, bound to the video ID.
-- `gvs`: sent for stream delivery, bound to session `visitorData`.
+- `gvs`: sent for stream delivery, also bound to the video ID. WaxSeal answers
+  it with the token its browser streams the video with, and plays the video to
+  mint one it does not hold. Measured December 2026, that token streams in
+  full where a token from the sidecar's own attestation gets the status-2
+  preview.
+
+A refresh after YouTube rejects a stream token (HTTP 401 or 403, or SABR
+status 3) sends `bypass_cache: true`, so the sidecar mints a new token instead
+of returning the cached one that failed. A bad token draws no rejection, only
+the preview (see [Stall diagnosis](#stall-diagnosis)).
 
 Library providers should share WaxTap's HTTP client and cookie jar, mint with
-`potoken.Request.UserAgent`, and cache by scope and binding. On stream-token
-failure, `ResolveWithFailure` passes the triggering HTTP failure back to the
-provider.
+`potoken.Request.UserAgent`, and cache by scope and binding. A request that
+carries `potoken.Request.Failure` is such a refresh and must not be answered
+from the cache; `ResolveWithFailure` passes the triggering HTTP failure back
+the same way.
 
 ### CLI sidecars
 
@@ -271,9 +282,10 @@ adapter translating another client's failures into
 that drifts from it.
 
 Every sidecar request is bounded by `WithSidecarTimeout` (CLI
-`sidecarTimeoutSeconds`), 60 s by default; a `/session` resolution runs under
-`Timeouts.WebContext` like a `/player-context` call, ahead of the extraction
-budget.
+`sidecarTimeoutSeconds`), 60 s by default. A `/session` resolution, ahead of the
+extraction budget, and the stream-token mint before a SABR stream opens run under
+`Timeouts.WebContext` like a `/player-context` call, since WaxSeal plays the video
+for a stream token it does not hold.
 
 `doctor` asks the daemon for its health before it pays for a proof: one
 `GET /ping?strict=true` on the `/ping` sibling of the most WaxSeal-specific URL
@@ -356,8 +368,9 @@ A daemon run with `--idle-timeout` closes its browser once nothing has needed
 it for that long and launches it again for the next request that does: a
 token its cache does not hold, a context, or a session export, from any
 client or tenant. No code here is specific to that either. WaxSeal documents
-the wake at about 4 s for a token and about 20 s for a context, inside the
-60 s request bound, and serves cached tokens without one. The session behind
+the wake at about 4 s for a token and about 8 s for a context or a video's
+stream token, inside the 60 s request bound, and serves cached tokens without
+one. The session behind
 a wake is a new one, as after any recycle, so a client can still hold a
 context or an adoption from the closed one. A `/report` naming that one is
 not accepted: as already retired while the tenant has no session, and as
@@ -409,15 +422,22 @@ role, read only beside an `audio_track_id`; the player marks every track of a
 multi-track video, so a false there is a stated false and ranks that track
 below the default, while an absent key states nothing and leaves the verdict
 unknown. An optional `session_generation` names the daemon session behind the
-context.
+context. An optional `po_token` is the token the sidecar's browser streamed the
+video with: WaxTap sends it with every SABR request on the context's URL and
+asks `--potoken-url` only to replace one YouTube rejects. A context without it
+gets the video's `gvs` token from `--potoken-url`, which only a sidecar that
+serves its browser's token answers with one that streams in full. WaxSeal 1.6.1
+and earlier send no `po_token` and answer with a token of their own
+attestation, so long WEB streams cap at the preview; `doctor` says so in a
+`doctor-caveat` note, since its short check video cannot show it.
 
 Optional identity keys: `user_agent` and `client_version`, the exact
 `navigator.userAgent` and InnerTube client version the context was minted under.
-When set, the WEB requests under the context (the SABR stream and the GVS token
-request) carry that browser's identity in place of WaxTap's own, so
-`--chrome-major` does not apply there; a context that states neither leaves them
-to WaxTap's own WEB identity. This is the `/session` contract's pair, on the
-per-video call.
+When set, the WEB requests under the context (the SABR stream, and a GVS token
+request when one is made) carry that browser's identity in place of WaxTap's
+own, so `--chrome-major` does not apply there; a context that states neither
+leaves them to WaxTap's own WEB identity. This is the `/session` contract's
+pair, on the per-video call.
 
 Optional metadata keys: `title`, `author`, `length_seconds`, `channel_id`,
 `description`, `thumbnails` (`url`, `width`, `height`, in the player response's
@@ -426,7 +446,8 @@ order), `is_live_content`, `is_live_now`, `is_upcoming`, and `publish_date`
 response would; a live or upcoming flag refuses the context with the same
 sentinels.
 
-`--player-context-url` requires `--potoken-url`, and the context mint and
+`--player-context-url` requires `--potoken-url`, which mints the stream token for
+a context without one and replaces a token YouTube rejects. The context mint and
 download must share an egress IP because the signed URL is IP-bound. A delivery
 on this path reports its client as `WEB_CONTEXT`; the session and static
 adoption paths report `WEB`.
@@ -437,13 +458,12 @@ session itself is suspect: WaxTap POSTs
 sibling of the player-context endpoint, then continues down the fallback chain.
 WaxSeal drops the reported generation's tokens the moment the report arrives and
 defers the retirement itself, which the next request of any kind consumes, token
-requests included. So the `/get_pot` on WaxTap's retry cannot be served a token
-minted under the degraded session, and the first `/get_pot` after a `/report` can
-be slow: it pays for the retirement. The `/report` response contract is the one
-in the session-adoption section: 200 with a JSON object, and
-`retry_after_seconds` refuses the report. A context without `session_generation`
-is never reported; an endpoint without `/report` fails each report (404) and the
-session stays.
+requests included. So nothing WaxTap asks for next is served from the degraded
+session, and the first request after a `/report` can be slow: it pays for the
+retirement. The `/report` response contract is the one in the session-adoption
+section: 200 with a JSON object, and `retry_after_seconds` refuses the report. A
+context without `session_generation` is never reported; an endpoint without
+`/report` fails each report (404) and the session stays.
 
 ### Session adoption
 
@@ -472,7 +492,8 @@ same streaming proof as `/player-context`, with the same cool-downs: a bot
 check on the sidecar's browser is refused as `no-session` (HTTP 503) with a
 2 minute `Retry-After`, past the 60 s cap, so WaxTap reports it with the wait
 in the hint rather than sleeping through it. The minter and download must share
-an egress IP.
+an egress IP. The stream token is requested by video ID, so WaxSeal plays the
+video to mint it.
 
 When googlevideo caps delivery on the adopted session (empty-body 403 past
 roughly 1 MB, well before the URL expires), WaxTap POSTs
@@ -526,8 +547,11 @@ Important invariants:
   WebM initialization segment.
 - `STREAM_PROTECTION_STATUS=2` is pending and may deliver a roughly one-minute
   preview; status `3` is terminal and maps to `ErrNeedsPOToken`.
-- A complete WEB stream needs an attested status-1 player context or a coherent
-  adopted session. A GVS token alone does not lift the preview cap.
+- A complete WEB stream needs the stream token the attesting browser's own
+  player minted for the video: a context's `po_token`, or WaxSeal's answer to a
+  `gvs` request bound to the video ID. Measured December 2026, that token
+  streamed in full on the context, session, and plain `--client web` paths,
+  while a token from the sidecar's own attestation got the preview.
 - Reassembly must write the initialization segment first and never return a
   headerless partial file as complete.
 - A segment is kept only when it arrived whole: its bytes match the header's
@@ -553,9 +577,12 @@ When decoding breaks:
 ### Stall diagnosis
 
 A status-2 stream that delivers about one minute and then stops returning media
-has reached the known attestation-pending preview cap. Do not treat it as a
-token or request-shape problem; use an attested player-context or adopted
-session.
+has reached the attestation-pending preview cap. Since December 2026 the stream
+token decides it: check that the sidecar serves its browser's own token
+(`po_token` on a context, or the answer to a `gvs` request bound to the video
+ID), since a token from its own attestation, or a bad one, gets the preview. A
+session YouTube refuses caps the same way whatever the token; WaxSeal replaces
+those itself, and WaxTap reports a session whose fresh context capped twice.
 
 A round whose response stops arriving part way is a different thing: the stall
 timeout (`stallTimeoutSeconds`, 30 s) cuts it, and the stream resumes. The

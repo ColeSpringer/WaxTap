@@ -39,8 +39,9 @@ const (
 	defaultExtractionTimeout = 45 * time.Second
 	defaultResolveTimeout    = 30 * time.Second
 	// Sized for WaxSeal's documented first call after a relaunch: launch,
-	// attestation, and a streaming proof (10 to 30 s), then the 12 s separation
-	// window, with room for one honoured Retry-After.
+	// attestation, and a streaming proof (10 to 30 s), then the page play a
+	// context or a video's stream token costs, with room for one honoured
+	// Retry-After.
 	defaultWebContextTimeout = 60 * time.Second
 	// defaultSidecarTimeout bounds each individual sidecar request inside that.
 	// Unlike the other timeout keys, 0 selects this default rather than "no
@@ -586,6 +587,10 @@ type sidecarProviders struct {
 	// to the way the other entries' names do.
 	ping    func(context.Context) (waxtap.SidecarHealth, error)
 	pingVia string
+	// webStream reports a run forced onto a WEB-family client, whose stream
+	// mints a GVS token for the video (web_embedded through the WEB watch page
+	// it falls back to): the mint doctor's token probe asks for.
+	webStream bool
 }
 
 // sidecarProviders builds every configured sidecar provider once. Each gets its
@@ -609,12 +614,12 @@ func (a *appConfig) sidecarProviders() (sidecarProviders, error) {
 		sc.token = p
 	}
 
-	// The attested WEB /player-context path streams full WEB audio Go-side. It
-	// binds a GVS PO token to the context's visitorData, so it requires a token
-	// provider alongside it.
+	// The attested WEB /player-context path streams full WEB audio Go-side with
+	// the context's own token. It mints one through the token provider when a
+	// context carries none or YouTube rejects it, so it requires one alongside.
 	if a.playerContextURL != "" {
 		if a.potokenURL == "" {
-			return sidecarProviders{}, usagef("--player-context-url requires --potoken-url (the WEB stream needs a GVS PO token bound to the context's visitorData)")
+			return sidecarProviders{}, usagef("--player-context-url requires --potoken-url (the WEB stream mints its token there when a context carries none or YouTube rejects it)")
 		}
 		p, err := waxtap.NewSidecarPlayerContextProvider(a.playerContextURL, waxtap.WithSidecarAPIKey(a.apiKey), waxtap.WithSidecarTimeout(a.sidecarTimeout))
 		if err != nil {
@@ -657,6 +662,7 @@ func (a *appConfig) sidecarProviders() (sidecarProviders, error) {
 			return waxtap.PingSidecar(ctx, pingURL, opts...)
 		}
 	}
+	sc.webStream = strings.EqualFold(a.client, "web") || strings.EqualFold(a.client, "web_embedded")
 	a.sidecars, a.sidecarsBuilt = sc, true
 	return sc, nil
 }

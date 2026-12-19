@@ -794,14 +794,12 @@ func (s *stream) complete() bool {
 // stallResult returns an error when the stream is detectably incomplete. Without
 // an end segment or content length, an exhausted stream is treated as complete.
 //
-// A stall under attestation-pending (STREAM_PROTECTION_STATUS=2) is reported
-// token-neutrally. A live A/B (2026-06) holding the request constant and varying
-// only the GVS PO token showed the server delivers the same ~first minute of
-// audio and then withholds the rest whether the token is a real INTEGRITY mint,
-// garbage, or absent. The output is byte-identical, so the cap is upstream of
-// the token and refreshing it does not help; the cause (a per-session preview
-// limit) is still under investigation. The message must not point at the token,
-// or it sends operators chasing a lever that isn't there.
+// A stall under attestation-pending (STREAM_PROTECTION_STATUS=2) is YouTube's
+// preview cap, about the first minute. Since December 2026 the stream token
+// decides it: the token the attesting browser's own player minted for the
+// video streams in full, while one from the sidecar's own attestation, or a
+// bad one, gets the preview. A session YouTube refuses gets it whatever the
+// token. Either way it is an incomplete stream, which another client may finish.
 func (s *stream) stallResult() error {
 	desc := s.stallDescription()
 	if desc == "" {
@@ -809,11 +807,8 @@ func (s *stream) stallResult() error {
 		s.done = true
 		return nil
 	}
-	// A stalled SABR delivery may succeed through another client. Keep the
-	// attestation-pending message neutral because changing the token does not lift
-	// this limit.
 	if s.attestationPending {
-		return fmt.Errorf("%w: %s under attestation-pending (status 2); cause is upstream of the PO token (refreshing it does not lift the cap)", waxerr.ErrIncompleteStream, desc)
+		return fmt.Errorf("%w: %s under attestation-pending (status 2), the preview YouTube serves a stream token or session it does not trust", waxerr.ErrIncompleteStream, desc)
 	}
 	return fmt.Errorf("%w: %s", waxerr.ErrIncompleteStream, desc)
 }

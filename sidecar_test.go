@@ -336,14 +336,14 @@ func TestBgutilProviderGVSScopeAndEpochExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp, err := p.ProvidePOToken(context.Background(), potoken.Request{
-		Scope:       potoken.ScopeGVS,
-		VisitorData: "VISITOR==",
+		Scope:   potoken.ScopeGVS,
+		VideoID: "dummyVideo0",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gotBinding != "VISITOR==" {
-		t.Errorf("content_binding = %q, want the visitor data (GVS scope)", gotBinding)
+	if gotBinding != "dummyVideo0" {
+		t.Errorf("content_binding = %q, want the video ID (GVS scope)", gotBinding)
 	}
 	if gotScope != "gvs" {
 		t.Errorf("scope = %q, want gvs", gotScope)
@@ -353,6 +353,74 @@ func TestBgutilProviderGVSScopeAndEpochExpiry(t *testing.T) {
 	}
 	if want := time.Unix(1812345925, 0).UTC(); !resp.ExpiresAt.Equal(want) {
 		t.Errorf("expiresAt = %v, want %v (epoch tolerated)", resp.ExpiresAt, want)
+	}
+}
+
+// getPotBody serves /get_pot and keeps each request body as decoded JSON, so a
+// test can tell an absent key from a false one.
+func getPotBody(t *testing.T) (*httptest.Server, *[]map[string]any) {
+	t.Helper()
+	var bodies []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		bodies = append(bodies, body)
+		_ = json.NewEncoder(w).Encode(bgutilResponse{POToken: "TOKEN-G"})
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &bodies
+}
+
+// TestBgutilProviderGVSBindsTheVideo: a GVS request that names a video binds
+// it, which WaxSeal answers with the token its browser streams the video with.
+// The visitor data the request also carries is not the binding.
+func TestBgutilProviderGVSBindsTheVideo(t *testing.T) {
+	srv, bodies := getPotBody(t)
+	p, err := NewSidecarPOTokenProvider(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.ProvidePOToken(context.Background(), potoken.Request{
+		Scope:       potoken.ScopeGVS,
+		VideoID:     "dummyVideo0",
+		VisitorData: "VISITOR==",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(*bodies) != 1 {
+		t.Fatalf("requests = %d, want 1", len(*bodies))
+	}
+	got := (*bodies)[0]
+	if got["content_binding"] != "dummyVideo0" || got["scope"] != "gvs" {
+		t.Errorf("request = %v, want content_binding dummyVideo0 and scope gvs", got)
+	}
+	if _, ok := got["bypass_cache"]; ok {
+		t.Errorf("request = %v, want no bypass_cache on a first request", got)
+	}
+}
+
+// TestBgutilProviderRefreshBypassesCache: a request that carries the rejection
+// behind it asks for a new token. Without bypass_cache WaxSeal answers from its
+// cache, with the token YouTube just refused.
+func TestBgutilProviderRefreshBypassesCache(t *testing.T) {
+	srv, bodies := getPotBody(t)
+	p, err := NewSidecarPOTokenProvider(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failure := &potoken.HTTPFailure{StatusCode: http.StatusForbidden, Status: "403 Forbidden"}
+	if _, err := p.ProvidePOToken(context.Background(), potoken.Request{
+		Scope: potoken.ScopeGVS, VideoID: "dummyVideo0", VisitorData: "VISITOR==", Failure: failure,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(*bodies) != 1 {
+		t.Fatalf("requests = %d, want 1", len(*bodies))
+	}
+	if got := (*bodies)[0]; got["bypass_cache"] != true || got["content_binding"] != "dummyVideo0" {
+		t.Errorf("request = %v, want bypass_cache true, bound to the video", got)
 	}
 }
 
@@ -426,9 +494,9 @@ func TestBgutilProviderBindingErrorsBeforeRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	cases := []potoken.Request{
-		{Scope: potoken.ScopePlayer},                  // no video ID
-		{Scope: potoken.ScopeGVS},                     // no visitor data
-		{Scope: potoken.ScopeSubtitles, VideoID: "v"}, // unsupported scope
+		{Scope: potoken.ScopePlayer},                        // no video ID
+		{Scope: potoken.ScopeGVS, VisitorData: "VISITOR=="}, // no video ID
+		{Scope: potoken.ScopeSubtitles, VideoID: "v"},       // unsupported scope
 	}
 	for _, req := range cases {
 		if _, err := p.ProvidePOToken(context.Background(), req); err == nil {
@@ -530,6 +598,7 @@ const validPlayerContextJSON = `{
   "player_url": "https://www.youtube.com/s/player/444511ca/player_es6.vflset/en_US/base.js",
   "server_abr_streaming_url": "https://rr3.googlevideo.com/videoplayback?n=SCRAMBLED&sabr=1",
   "video_playback_ustreamer_config": "dXN0cmVhbWVy",
+  "po_token": "Q1RYVE9L",
   "visitor_data": "CgtWSVNJVE9S",
   "user_agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36",
   "client_version": "2.20260606.02.00",
@@ -579,6 +648,9 @@ func TestPlayerContextProviderDecode(t *testing.T) {
 	if pc.ServerAbrURL == "" || pc.VisitorData != "CgtWSVNJVE9S" || pc.ClientVersion != "2.20260606.02.00" {
 		t.Errorf("decoded context = %+v", pc)
 	}
+	if pc.POToken != "Q1RYVE9L" {
+		t.Errorf("POToken = %q, want po_token as sent", pc.POToken)
+	}
 	// The browser identity travels with the context, so the WEB requests under it
 	// present the browser the URL was minted on rather than WaxTap's own Chrome.
 	if !strings.Contains(pc.UserAgent, "Chrome/141.0.0.0") {
@@ -625,8 +697,8 @@ func TestPlayerContextProviderDecode(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if pc.ChannelID != "" || pc.Description != "" || pc.PublishDate != "" {
-			t.Errorf("absent keys = %q/%q/%q, want empty", pc.ChannelID, pc.Description, pc.PublishDate)
+		if pc.ChannelID != "" || pc.Description != "" || pc.PublishDate != "" || pc.POToken != "" {
+			t.Errorf("absent keys = %q/%q/%q/%q, want empty", pc.ChannelID, pc.Description, pc.PublishDate, pc.POToken)
 		}
 		if pc.Thumbnails != nil {
 			t.Errorf("thumbnails = %+v, want nil when the body carried none", pc.Thumbnails)

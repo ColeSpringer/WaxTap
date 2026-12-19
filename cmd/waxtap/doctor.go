@@ -59,7 +59,7 @@ func newDoctorCmd() *cobra.Command {
 			"several clients, which an adopted session cannot span.\n\n" +
 			"With sidecar URLs configured, the daemon behind them is asked for its\n" +
 			"health first (WaxSeal's /ping, one round trip, shown with its reason),\n" +
-			"then each endpoint is probed once (session, PO token, player-context),\n" +
+			"then each endpoint is probed once (session, player-context, PO token),\n" +
 			"so a cold daemon's first-call cost and any refusal code are visible.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -95,6 +95,7 @@ func newDoctorCmd() *cobra.Command {
 			rep.Sidecars = probeSidecars(cmd.Context(), env.sidecars, probeID, env.cfg.webContextTimeout)
 			noteSidecarKeying(env, rep.Sidecars)
 			noteSidecarLaunchFailures(env, rep.Sidecars)
+			noteSidecarStreamToken(env, rep.Sidecars)
 
 			var lastErr error
 			for _, id := range candidates {
@@ -360,10 +361,13 @@ type doctorSidecarProbe struct {
 	// err is the failure Error renders, kept so the command can return the
 	// refusal itself and let it decide the exit code.
 	err error
+	// noStreamToken marks a player context that carried no po_token. Only the
+	// player-context probe sets it.
+	noStreamToken bool
 }
 
 // probeSidecars asks each configured sidecar once, in the order ping, session,
-// po-token, player-context, the three endpoint probes each bounded by budget
+// player-context, po-token, the three endpoint probes each bounded by budget
 // (the run's web-context timeout, the same budget the library gives one
 // attested handoff).
 //
@@ -380,15 +384,13 @@ type doctorSidecarProbe struct {
 // down, and relaunched, which the handoff budget would cut short and so lose
 // the verdict the ping exists to fetch.
 //
-// The order of the three follows WaxSeal's separation windows: it keeps a
-// cache-miss mint 12 s clear of the last session establishment and a served
-// context 12 s from the last mint, and contexts served earlier do not extend
-// the window. Paying those waits inside the probes leaves the doctor
-// download's own context immediate and its GVS mint a cache hit, so the probe
-// latencies, not the download, carry the first-call cost. The token probe
-// therefore binds a GVS-scope request to the session probe's visitorData when
-// that probe delivered one (the mint the download needs), else asks for a
-// player-scope token on the video ID.
+// When the run forces a WEB-family client, the token probe asks for the mint
+// that check's stream needs, a GVS token for the video, which WaxSeal answers
+// with the token its browser streams the video with; otherwise it asks for a
+// player-scope token on the video ID, which proves the minter answers. It runs
+// last because a served context leaves that stream token in WaxSeal's cache,
+// so the browser plays the video once, not twice. The probe latencies, not the
+// download, then carry the first-call cost.
 //
 // A daemon asleep under WaxSeal's idle timeout answers the ping without
 // waking and says so (browser idle). The first probe that needs a session is
@@ -481,13 +483,21 @@ func probeSidecars(ctx context.Context, s sidecarProviders, videoID string, budg
 			return nil
 		}))
 	}
+	if s.context != nil {
+		var noToken bool
+		p := probe("player-context", budget, func(ctx context.Context) error {
+			pc, err := s.context.ProvidePlayerContext(ctx, videoID)
+			noToken = err == nil && pc.POToken == ""
+			return err
+		})
+		p.noStreamToken = noToken
+		probes = append(probes, p)
+	}
 	if s.token != nil {
 		probes = append(probes, probe("po-token", budget, func(ctx context.Context) error {
-			req := potoken.Request{Scope: potoken.ScopeGVS, VisitorData: visitorData}
-			if visitorData == "" {
-				// No adopted session to bind to; a player-scope token still proves
-				// the minter answers.
-				req = potoken.Request{Scope: potoken.ScopePlayer, VideoID: videoID}
+			req := potoken.Request{Scope: potoken.ScopePlayer, VideoID: videoID}
+			if s.webStream {
+				req = potoken.Request{Scope: potoken.ScopeGVS, VideoID: videoID, VisitorData: visitorData}
 			}
 			resp, err := s.token.ProvidePOToken(ctx, req)
 			if err != nil {
@@ -497,12 +507,6 @@ func probeSidecars(ctx context.Context, s sidecarProviders, videoID string, budg
 				return errors.New("PO-token server returned an empty token")
 			}
 			return nil
-		}))
-	}
-	if s.context != nil {
-		probes = append(probes, probe("player-context", budget, func(ctx context.Context) error {
-			_, err := s.context.ProvidePlayerContext(ctx, videoID)
-			return err
 		}))
 	}
 	return probes
@@ -657,6 +661,19 @@ func noteSidecarLaunchFailures(env *appEnv, probes []doctorSidecarProbe) {
 		}
 		env.note(noteDoctorCaveat, "%s", note)
 		return
+	}
+}
+
+// noteSidecarStreamToken reports a player context that carried no po_token. Its
+// stream token then comes from --potoken-url, and WaxSeal 1.6.1 and earlier
+// answer that with a token of their own attestation, which YouTube caps at the
+// one-minute preview on a long video. The short check video cannot show it.
+func noteSidecarStreamToken(env *appEnv, probes []doctorSidecarProbe) {
+	for _, p := range probes {
+		if p.Endpoint == "player-context" && p.noStreamToken {
+			env.note(noteDoctorCaveat, "the player context carried no po_token; WaxSeal 1.6.1 and earlier send none, and their stream tokens get long WEB streams capped at the one-minute preview, so update it")
+			return
+		}
 	}
 }
 

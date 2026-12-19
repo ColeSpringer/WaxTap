@@ -72,7 +72,7 @@ func ParseScope(s string) (Scope, error) {
 // Request is passed to a Provider when WaxTap needs a token. It carries only
 // stable public data, not WaxTap's internal client profile or session.
 type Request struct {
-	VideoID       string // target video ID, when the scope is video-bound
+	VideoID       string // the video the token is for; empty when the request names none
 	ClientName    string // InnerTube client name in play, e.g. "WEB"
 	ClientVersion string // InnerTube client version
 	VisitorData   string // exact guest-session visitorData value
@@ -80,8 +80,12 @@ type Request struct {
 	// Providers that bind tokens to request headers should use it when minting.
 	// Empty means the provider can use its own default.
 	UserAgent string
-	Scope     Scope        // requested token scope
-	Failure   *HTTPFailure // the 403 that triggered this refresh, if any
+	Scope     Scope // requested token scope
+	// Failure is the stream failure behind this refresh, nil on a first
+	// request: a SABR stream refusing the token, or the HTTP 403 or 410 that
+	// ended a direct stream URL. A caching provider should mint a new token
+	// rather than return the one it served.
+	Failure *HTTPFailure
 }
 
 // Response is what a Provider returns. Response.Token is the token string; stream
@@ -119,11 +123,11 @@ func (f ProviderFunc) ProvidePOToken(ctx context.Context, req Request) (Response
 //
 // VisitorData must be the exact X-Goog-Visitor-Id literal the supplying browser
 // uses: the value youtube.com puts in ytcfg.VISITOR_DATA, URL-escaped (the
-// "...%3D%3D" form). WaxTap re-sends it verbatim as the visitor-id header, the
-// InnerTube context visitorData, and the GVS token's content_binding, with no
-// escape or unescape, so coherence holds to the byte. Cookies are the Set-Cookie
-// values issued with that visitorData; they must be a logged-out guest session
-// (a logged-in visitorData is account-bound).
+// "...%3D%3D" form). WaxTap re-sends it verbatim as the visitor-id header and the
+// InnerTube context visitorData, and passes it to the token provider in
+// [Request], with no escape or unescape, so coherence holds to the byte. Cookies
+// are the Set-Cookie values issued with that visitorData; they must be a
+// logged-out guest session (a logged-in visitorData is account-bound).
 type Session struct {
 	VisitorData string         // exact X-Goog-Visitor-Id literal
 	Cookies     []*http.Cookie // guest-session cookies associated with VisitorData
@@ -174,9 +178,9 @@ type SessionInvalidation struct {
 // URLs answer empty-body 403 past roughly the first 1 MB, and attested SABR
 // streams end at a preview cap; both survive re-resolves under the same
 // identity. Only a different identity escapes. WaxTap discards a guest identity
-// it bootstrapped itself, but a provider-owned session is load-bearing for
-// PO-token content binding, so it is reported here rather than dropped
-// unilaterally.
+// it bootstrapped itself, but a provider-owned session is the identity the
+// provider attests its tokens and contexts under, so it is reported here rather
+// than dropped unilaterally.
 //
 // Returning nil means the named session is retired and the provider's next
 // session or context comes from a different one; for an adopted session WaxTap

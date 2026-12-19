@@ -75,8 +75,12 @@ type Extraction struct {
 	// webContext marks an Extraction built from an attested WEB /player context
 	// (see Client.ExtractWebContext) rather than the normal InnerTube chain. A
 	// SABR reload must re-fetch the same kind of context to keep the URL,
-	// session, and GVS-token binding coherent.
+	// session, and stream token coherent.
 	webContext bool
+	// contextToken is the stream token the attested context carried, sent in
+	// place of a minted one. Empty off the web-context path and when the
+	// provider sent none.
+	contextToken string
 	// identityGen is the identity generation this extraction was made under,
 	// guest or adopted alike (see Client.RotateIdentity).
 	identityGen uint64

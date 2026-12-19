@@ -789,8 +789,8 @@ const (
 	// poTokenHint covers a missing provider, a failed mint, or a token YouTube
 	// rejected. A status-2 cap is classified as ErrIncompleteStream instead.
 	poTokenHint          = "configure --potoken-url, or if one is set the provider's mint failed or YouTube rejected the token (attestation status 3); run `waxtap doctor` or see MAINTENANCE.md"
-	incompleteStreamHint = "another client may deliver the full stream (omit --no-fallback); for forced WEB audio supply both --player-context-url and --session-url (both also require --potoken-url), then retry if WEB hit a transient status-2 cap"
-	cipherSolveHint      = "full WEB audio needs an attested identity; supply both --player-context-url and --session-url (both also require --potoken-url)"
+	incompleteStreamHint = "another client may deliver the full stream (omit --no-fallback); a WEB stream that stopped at the status-2 preview needs the token the sidecar's browser plays the video with (see MAINTENANCE.md)"
+	cipherSolveHint      = "the solver needs an update for this player (see MAINTENANCE.md); the default clients, and a WEB stream through --player-context-url, need no signature solve"
 	// sidecarConnectionHint follows any sidecar the dial could not reach; the
 	// message already names which one.
 	sidecarConnectionHint = "start the sidecar or correct its URL (--potoken-url/--player-context-url/--session-url)"
@@ -815,37 +815,33 @@ func noteDroppedPlaylist(env *appEnv, input, hint string) {
 	}
 }
 
-// noteUseBothWebSources prints one pre-flight note when a stream command is likely
-// to use WEB token extraction without both identity sources. The paired setup lets
-// WEB try player-context and adopted-session paths before a transient status-2 cap
-// becomes user-visible. Keep this on commands that resolve a stream; local
-// processing and SponsorBlock preview should stay quiet.
-func noteUseBothWebSources(env *appEnv) {
-	if msg, ok := webSourcesNote(env.cfg); ok {
+// nudgePlayerContext prints the player-context note when the config is on a
+// WEB path without --player-context-url, the source that hands over the stream
+// URL and the token the sidecar's browser plays the video with. The download
+// paths call it once an outcome showed WEB did not deliver; a WEB path without
+// a context streams in full when its sidecar serves that token, so a note
+// before any outcome would be noise.
+func nudgePlayerContext(env *appEnv) {
+	if msg, ok := playerContextNote(env.cfg); ok {
 		env.note(noteWebSources, "%s", msg)
 	}
 }
 
-// webSourcesNote returns the "supply both WEB sources" note and whether the
-// config is on a single-source WEB path the note applies to. It is the shared
-// gate behind the pre-flight note (info/formats) and the outcome-aware download
-// note. A deliberately forced non-WEB client is not attempting WEB extraction, so
-// a "use both / set --client web" note would contradict that choice; only the WEB
-// client or the default chain reach WEB.
-func webSourcesNote(c *appConfig) (string, bool) {
+// playerContextNote returns the player-context note and whether the config is
+// on a WEB path the note applies to: a token, session, or visitor-data source
+// without --player-context-url. It gates the outcome-aware download notes. A
+// deliberately forced non-WEB client is not attempting WEB extraction, so only
+// the WEB client or the default chain get the note; the context is tried ahead
+// of either.
+func playerContextNote(c *appConfig) (string, bool) {
 	if c.client != "" && !strings.EqualFold(c.client, "web") {
 		return "", false
 	}
-	onWebPath := c.potokenURL != "" || c.playerContextURL != "" || c.sessionURL != "" || c.visitorData != ""
-	bothSources := c.playerContextURL != "" && c.sessionURL != ""
-	if !onWebPath || bothSources {
+	onWebPath := c.potokenURL != "" || c.sessionURL != "" || c.visitorData != ""
+	if !onWebPath || c.playerContextURL != "" {
 		return "", false
 	}
-	msg := "for WEB extraction, supply both --player-context-url and --session-url (both also require --potoken-url)"
-	if !strings.EqualFold(c.client, "web") {
-		msg += ", and set --client web"
-	}
-	return msg, true
+	return "for full WEB audio, pass --player-context-url (it requires --potoken-url): it hands over the stream URL and the token the sidecar's browser plays the video with", true
 }
 
 // noteForcedIOSIncomplete suggests the default client chain after a forced iOS

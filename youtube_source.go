@@ -361,7 +361,9 @@ func (c *Client) buildTransfer(ctx context.Context, req Request, id string, targ
 	// SABR reloads are pinned to the original attempt by SABRStream.reextract.
 	if plan.SABR != nil {
 		// Prime before Open so acquisition can fall back when the provider fails.
-		pctx, cancel := withTimeout(ctx, c.opts.Timeouts.Resolve)
+		// A stream token can cost an attesting sidecar a page play, the work a
+		// context costs, so the mint gets the handoff budget.
+		pctx, cancel := withTimeout(ctx, c.opts.Timeouts.WebContext)
 		err := plan.SABR.PrimeToken(pctx)
 		cancel()
 		if err != nil {
@@ -805,7 +807,7 @@ func (c *Client) acquireAndDownload(ctx context.Context, req Request, id string,
 		if a.attempt == youtube.AttemptWebContext && !webContextRetried && !c.webContextCoolingDown() {
 			webContextRetried = true
 			webCtxReason = "stream capped before completion"
-			em.warn(WarnWebContextRetry, "attested WEB context was capped (attestation status 2, usually transient); retrying once with a fresh context")
+			em.warn(WarnWebContextRetry, "attested WEB context was capped (attestation status 2); retrying once with a fresh context")
 			continue
 		}
 		// The fresh context capped too, so the provider's session itself is

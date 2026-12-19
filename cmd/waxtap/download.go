@@ -518,11 +518,11 @@ func runPlaylistDownload(ctx context.Context, env *appEnv, df *downloadFlags, ur
 	for _, perr := range res.EnumErrors {
 		env.note(noteEnumerationError, "playlist enumeration: %v", perr)
 	}
-	// The WEB-sources nudge fires once if any item capped, fell back, or failed
-	// on a WEB path, and it must land before the summary serializes the run's
-	// notes; every OnItem has returned by the time DownloadPlaylist did.
+	// The player-context nudge fires once if any item capped, fell back, or
+	// failed on a WEB path, and it must land before the summary serializes the
+	// run's notes; every OnItem has returned by the time DownloadPlaylist did.
 	if actionableWeb.Load() {
-		noteUseBothWebSources(env)
+		nudgePlayerContext(env)
 	}
 	sumErr := out.emitSummary(playlistSummary{
 		total:              res.Enumerated,
@@ -598,7 +598,7 @@ func runSingleDownload(ctx context.Context, env *appEnv, df *downloadFlags, arg 
 	prog.finish()
 	if err != nil {
 		noteForcedIOSIncomplete(env, err)
-		noteUseBothWebSourcesIfActionable(env, res, err) // res is nil here; err-gated
+		nudgePlayerContextIfActionable(env, res, err) // res is nil here; err-gated
 		return env.reportKeptOutput(ctx, df, outPath, before, err)
 	}
 
@@ -613,7 +613,7 @@ func runSingleDownload(ctx context.Context, env *appEnv, df *downloadFlags, arg 
 	warnChannelLayout(env, env, df, res)
 	warnContainerExtMismatch(env, df, res)
 	measureNote(env, df, res)
-	noteUseBothWebSourcesIfActionable(env, res, nil)
+	nudgePlayerContextIfActionable(env, res, nil)
 	return emitResult(rep, res)
 }
 
@@ -971,45 +971,39 @@ func measureNote(env *appEnv, df *downloadFlags, res *waxtap.Result) {
 	}
 }
 
-// noteUseBothWebSourcesIfActionable prints the "supply both WEB sources" note only
-// when the run hit a WEB cap, fallback, or failure a second source could have
-// helped. A clean WEB context delivery stays silent.
-func noteUseBothWebSourcesIfActionable(env *appEnv, res *waxtap.Result, err error) {
-	if msg, ok := webSourcesNote(env.cfg); ok && webOutcomeActionable(res, err) {
+// nudgePlayerContextIfActionable prints the player-context note only when the
+// run hit a WEB cap, fallback, or failure a player context could have helped. A
+// clean delivery stays silent.
+func nudgePlayerContextIfActionable(env *appEnv, res *waxtap.Result, err error) {
+	if msg, ok := playerContextNote(env.cfg); ok && webOutcomeActionable(res, err) {
 		env.note(noteWebSources, "%s", msg)
 	}
 }
 
 // webOutcomeActionable reports whether a download outcome shows a WEB-specific
-// cap, fallback, or failure a second source could address. A failed Download
-// returns a nil Result, so the err checks carry that case; a clean success (nil
-// err, no WEB warning) returns false.
-//
-// The fallback signal is WarnWebContextFallback, not a "client != WEB_CONTEXT"
-// check: that warning fires only when a configured WEB context did not deliver, so
-// the default chain settling on VISIONOS (the client that works out of the box)
-// on a partial-WEB config no longer trips the note on every success. Plain
-// IO/disk/network errors are not WEB-relevant.
+// failure a player context could address. A failed Download returns a nil
+// Result, so the err checks carry that case. A success counts only when it
+// came through the watch page after the WEB player request failed, so the
+// default chain settling on VISIONOS stays silent. The note it gates runs only
+// without a configured context, so the context's own retry and fallback
+// warnings never reach it. Plain IO/disk/network errors are not WEB-relevant.
 func webOutcomeActionable(res *waxtap.Result, err error) bool {
 	if res != nil {
 		for _, w := range res.Warnings {
-			switch w.Code {
-			case waxtap.WarnWebContextRetry, waxtap.WarnWebContextFallback:
-				return true
-			case waxtap.WarnWatchPageNoToken:
+			if w.Code == waxtap.WarnWatchPageNoToken {
 				// A delivery that worked, but through the watch page: the
-				// player request failed and the token was never tried. A
-				// second source is exactly what would have helped.
+				// player request failed and the token was never tried, which
+				// a context's handoff does not depend on.
 				return true
 			}
 		}
 	}
-	// An availability verdict is not something a second WEB source would change,
+	// An availability verdict is not something a player context would change,
 	// whichever provider relayed it.
 	if exitCodeFor(err) == 3 {
 		return false
 	}
-	// SponsorBlock is a ProviderError too, but a WEB session would not have
+	// SponsorBlock is a ProviderError too, but a player context would not have
 	// changed anything it does; the nudge is for delivery-side providers.
 	return errors.Is(err, waxtap.ErrIncompleteStream) ||
 		errors.Is(err, waxtap.ErrExtractionFailed) ||

@@ -91,8 +91,8 @@ func (s *session) learnVisitorData(visitorData string) {
 }
 
 // adoptVisitorData pins an externally supplied visitorData. It is used verbatim
-// everywhere (visitor-id header, InnerTube context, and the GVS token's
-// content_binding) and is protected from later overwrites by the adopted source.
+// everywhere (visitor-id header, InnerTube context, and the token requests'
+// VisitorData) and is protected from later overwrites by the adopted source.
 func (s *session) adoptVisitorData(visitorData string) {
 	s.visitorData = visitorData
 	s.source = visitorAdopted

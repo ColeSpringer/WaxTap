@@ -204,10 +204,11 @@ the cap.
 ## WEB client and PO tokens
 
 The default clients, VISIONOS with ANDROID_VR as fallback, need no token for
-public videos. WEB is opt-in and needs three things together: a PO-token
-provider, an attested identity (a `/player-context` handoff or an adopted
-`/session`), and one egress IP shared by the attesting service and the
-download. A PO token alone does not lift WEB's preview cap.
+public videos. WEB is opt-in. It needs a PO-token sidecar that serves the
+stream token its own browser plays each video with, as WaxSeal does, on the
+same egress IP as the download; a token from the sidecar's own attestation gets
+about the first minute. A `/player-context` handoff or an adopted `/session`
+also brings that browser's identity.
 
 ```sh
 waxtap download <url> --client web \

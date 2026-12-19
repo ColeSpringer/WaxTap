@@ -234,50 +234,47 @@ func TestWarnBitDepthIgnored(t *testing.T) {
 	}
 }
 
-func TestNoteUseBothWebSources(t *testing.T) {
+// TestNudgePlayerContext: a WEB path without --player-context-url is pointed at
+// it, the source that carries the sidecar browser's stream token; one with a
+// context, a session or not, is not.
+func TestNudgePlayerContext(t *testing.T) {
 	cases := []struct {
-		name       string
-		cfg        *appConfig
-		wantFire   bool
-		wantSetWeb bool // message includes "set --client web"
+		name     string
+		cfg      *appConfig
+		wantFire bool
 	}{
-		{"token only default client", &appConfig{potokenURL: "u"}, true, true},
-		{"token only client web", &appConfig{potokenURL: "u", client: "web"}, true, false},
+		{"token only default client", &appConfig{potokenURL: "u"}, true},
+		{"token only client web", &appConfig{potokenURL: "u", client: "web"}, true},
 		// A deliberately forced non-WEB client is not steered toward WEB.
-		{"token only forced android", &appConfig{potokenURL: "u", client: "android_vr"}, false, false},
-		{"context only default", &appConfig{potokenURL: "u", playerContextURL: "p"}, true, true},
-		{"session only web", &appConfig{potokenURL: "u", sessionURL: "s", client: "web"}, true, false},
-		{"both sources", &appConfig{potokenURL: "u", playerContextURL: "p", sessionURL: "s", client: "web"}, false, false},
-		{"no web config", &appConfig{}, false, false},
+		{"token only forced android", &appConfig{potokenURL: "u", client: "android_vr"}, false},
+		{"session only web", &appConfig{potokenURL: "u", sessionURL: "s", client: "web"}, true},
+		{"context only default", &appConfig{potokenURL: "u", playerContextURL: "p"}, false},
+		{"context and session", &appConfig{potokenURL: "u", playerContextURL: "p", sessionURL: "s", client: "web"}, false},
+		{"no web config", &appConfig{}, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			noteUseBothWebSources(&appEnv{out: io.Discard, errOut: &buf, cfg: tc.cfg})
+			nudgePlayerContext(&appEnv{out: io.Discard, errOut: &buf, cfg: tc.cfg})
 			got := buf.String()
-			if fired := strings.Contains(got, "for WEB extraction"); fired != tc.wantFire {
+			if fired := strings.Contains(got, "pass --player-context-url"); fired != tc.wantFire {
 				t.Fatalf("fired=%v (%q), want %v", fired, got, tc.wantFire)
-			}
-			if tc.wantFire {
-				if hasSetWeb := strings.Contains(got, "set --client web"); hasSetWeb != tc.wantSetWeb {
-					t.Errorf("set-client-web=%v (%q), want %v", hasSetWeb, got, tc.wantSetWeb)
-				}
 			}
 		})
 	}
 }
 
-// TestNoteUseBothWebSourcesIfActionable covers the outcome-aware nudge: it fires
-// only when a WEB cap, fallback, or failure makes a second source actionable, and
-// stays silent on a clean WEB_CONTEXT delivery or a non-WEB error. The config gate
-// is a single-source WEB path so webSourcesNote returns true.
-func TestNoteUseBothWebSourcesIfActionable(t *testing.T) {
-	cfg := &appConfig{playerContextURL: "p", potokenURL: "u"} // one WEB source, not both
+// TestNudgePlayerContextIfActionable covers the outcome-aware nudge: it fires
+// only when a WEB failure, or a delivery through the watch page, makes a player
+// context actionable, and stays silent on a clean delivery or a non-WEB error.
+// The config is a WEB path without a context, so playerContextNote returns true.
+func TestNudgePlayerContextIfActionable(t *testing.T) {
+	cfg := &appConfig{potokenURL: "u", client: "web"}
 
 	fires := func(res *waxtap.Result, err error) bool {
 		var buf bytes.Buffer
-		noteUseBothWebSourcesIfActionable(&appEnv{out: io.Discard, errOut: &buf, cfg: cfg}, res, err)
-		return strings.Contains(buf.String(), "for WEB extraction")
+		nudgePlayerContextIfActionable(&appEnv{out: io.Discard, errOut: &buf, cfg: cfg}, res, err)
+		return strings.Contains(buf.String(), "pass --player-context-url")
 	}
 	withWarn := func(code waxtap.WarningCode) *waxtap.Result {
 		return &waxtap.Result{Client: "ANDROID_VR", Warnings: []waxtap.Warning{{Code: code}}}
@@ -290,7 +287,7 @@ func TestNoteUseBothWebSourcesIfActionable(t *testing.T) {
 	})
 	t.Run("nil res with needs-po-token fires", func(t *testing.T) {
 		if !fires(nil, fmt.Errorf("web: %w", waxtap.ErrNeedsPOToken)) {
-			t.Error("ErrNeedsPOToken on a partial-WEB config should keep the supply-both pointer")
+			t.Error("ErrNeedsPOToken on a WEB path without a context should keep the player-context pointer")
 		}
 	})
 	t.Run("nil res with disk error stays silent", func(t *testing.T) {
@@ -298,26 +295,21 @@ func TestNoteUseBothWebSourcesIfActionable(t *testing.T) {
 			t.Error("a plain disk error must not trigger the WEB nudge")
 		}
 	})
-	t.Run("clean WEB_CONTEXT success stays silent", func(t *testing.T) {
-		if fires(&waxtap.Result{Client: "WEB_CONTEXT"}, nil) {
+	t.Run("clean WEB success stays silent", func(t *testing.T) {
+		if fires(&waxtap.Result{Client: "WEB"}, nil) {
 			t.Error("a clean delivery with no warnings must stay silent")
 		}
 	})
 	t.Run("clean default-chain success stays silent", func(t *testing.T) {
 		// Regression guard: ANDROID_VR is first-in-chain, not a WEB fallback, so a
-		// clean default-chain download must not nudge on a partial-WEB config.
+		// clean default-chain download must not nudge on a WEB config.
 		if fires(&waxtap.Result{Client: "ANDROID_VR"}, nil) {
 			t.Error("a clean default-chain (ANDROID_VR) success must stay silent")
 		}
 	})
-	t.Run("context retry fires", func(t *testing.T) {
-		if !fires(withWarn(waxtap.WarnWebContextRetry), nil) {
-			t.Error("a WEB context cap/retry should fire the nudge")
-		}
-	})
-	t.Run("context fallback fires", func(t *testing.T) {
-		if !fires(withWarn(waxtap.WarnWebContextFallback), nil) {
-			t.Error("a WEB context fallback to another client should fire the nudge")
+	t.Run("watch-page delivery fires", func(t *testing.T) {
+		if !fires(withWarn(waxtap.WarnWatchPageNoToken), nil) {
+			t.Error("a delivery through the watch page after a failed WEB player request should fire the nudge")
 		}
 	})
 }
@@ -469,14 +461,14 @@ func TestWarnChannelLayoutItagNoteOnce(t *testing.T) {
 	}
 }
 
-// The WEB-sources nudge exists for delivery problems a PO token or web context
-// would change. A SponsorBlock failure is neither: it now arrives as a typed
-// *waxtap.ProviderError like the sidecar failures do, but pointing the user at
-// WEB sources for it would be advice about the wrong server.
+// The player-context nudge exists for delivery problems a context would change.
+// A SponsorBlock failure is not one: it arrives as a typed *waxtap.ProviderError
+// like the sidecar failures do, but pointing the user at a WEB source for it
+// would be advice about the wrong server.
 func TestWebOutcomeActionableExcludesSponsorBlock(t *testing.T) {
 	sb := &waxtap.ProviderError{Endpoint: "SponsorBlock", Cause: errFake("invalid character 'o'")}
 	if webOutcomeActionable(nil, sb) {
-		t.Error("a SponsorBlock provider failure must not trigger the WEB-sources nudge")
+		t.Error("a SponsorBlock provider failure must not trigger the player-context nudge")
 	}
 	pc := &waxtap.ProviderError{Endpoint: "player-context", Cause: errFake("connection refused")}
 	if !webOutcomeActionable(nil, pc) {
