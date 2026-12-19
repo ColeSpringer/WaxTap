@@ -641,7 +641,7 @@ func (c *Client) extractProfile(ctx context.Context, sess *session, profile Clie
 
 	// WEB-family clients require the base.js signature timestamp in the /player
 	// body. If lookup fails, this attempt proceeds without it.
-	sts := c.signatureTimestamp(ctx, profile, videoID)
+	sts, playerURL := c.signatureTimestamp(ctx, profile, videoID)
 
 	body, err := c.innertubePost(ctx, profile, sess, playerEndpoint, c.newPlayerRequest(profile, sess, playerRequestOpts{VideoID: videoID, POToken: playerTok, STS: sts}))
 	if err != nil {
@@ -689,29 +689,37 @@ func (c *Client) extractProfile(ctx context.Context, sess *session, profile Clie
 		return nil, err
 	}
 
-	return buildExtraction(video, profile, sess, raw, pr, profileAttempt(i)), nil
+	ext := buildExtraction(video, profile, sess, raw, pr, profileAttempt(i))
+	ext.playerURL = playerURL
+	return ext, nil
 }
 
 // signatureTimestamp returns the base.js signature timestamp required by
-// profile. It returns zero when the profile does not require one, the resolver
-// cannot inspect players, or lookup fails. Player discovery starts with videoID,
-// and the resolver caches fetched player JavaScript for reuse by later profiles
-// and extractions.
-func (c *Client) signatureTimestamp(ctx context.Context, profile ClientProfile, videoID string) int {
+// profile, and the URL of the player it was read from. The response to a
+// request carrying that timestamp is issued for that player, so the caller pins
+// the extraction to it. Both are zero when the profile does not require a
+// timestamp, the resolver cannot inspect players, or lookup fails. Player
+// discovery starts with videoID, and the resolver caches fetched player
+// JavaScript for reuse by later profiles and extractions.
+func (c *Client) signatureTimestamp(ctx context.Context, profile ClientProfile, videoID string) (int, string) {
 	if !profile.NeedsSignatureTimestamp || c.inspector == nil {
-		return 0 // not needed for this profile (the zeros below are failures)
+		return 0, "" // not needed for this profile (the zeros below are failures)
 	}
 	// A missing timestamp can make /player return UNPLAYABLE. Keep the lookup
 	// details at debug level because the terminal error already reports the result.
-	sts, err := c.inspector.SignatureTimestamp(ctx, resolver.Context{VideoID: videoID})
+	playerURL, err := c.inspector.PlayerURL(ctx, resolver.Context{VideoID: videoID})
+	var sts int
+	if err == nil {
+		sts, err = c.inspector.SignatureTimestamp(ctx, resolver.Context{VideoID: videoID, PlayerURL: playerURL})
+	}
 	if err != nil {
 		c.log.DebugContext(ctx, "signature timestamp lookup failed; omitting field (expect UNPLAYABLE)", "client", profile.Name, "err", err)
-		return 0
+		return 0, ""
 	}
 	if sts == 0 {
 		c.log.DebugContext(ctx, "signature timestamp resolved to zero; omitting field (expect UNPLAYABLE)", "client", profile.Name)
 	}
-	return sts
+	return sts, playerURL
 }
 
 // isWebEmbedded reports whether profile is the WEB_EMBEDDED_PLAYER client.
@@ -786,7 +794,11 @@ func (c *Client) extractFromWatchPage(ctx context.Context, videoID string) (*Ext
 	// the availability microformat, so fill them now rather than re-fetching for
 	// WithFullMetadata.
 	fillWatchPageEnrichment(video, body, pr)
-	return buildExtraction(video, profile, sess, raw, pr, AttemptWatchPage), nil
+	ext := buildExtraction(video, profile, sess, raw, pr, AttemptWatchPage)
+	// The embedded response was issued for the player this page names, which
+	// need not be the one a separate discovery fetch is served.
+	ext.playerURL = resolver.PlayerURLInPage(body)
+	return ext, nil
 }
 
 // fillWatchPageEnrichment fills chapters, availability, and the Music card

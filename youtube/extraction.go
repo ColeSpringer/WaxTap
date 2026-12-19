@@ -64,10 +64,13 @@ type Extraction struct {
 	// is connected.
 	serverAbrURL    string
 	ustreamerConfig string
-	// playerURL pins the base.js the SABR n-descramble must use. It is set on the
-	// WEB-context path (YouTube A/Bs base.js per visitor, so the context's n is
-	// only coherent with the player its /player referenced). Empty means discover
-	// the player independently, as the normal extraction chain does.
+	// playerURL pins the base.js that solves this extraction's signatures and n.
+	// YouTube serves more than one player version at a time, each transforming
+	// differently, and a response is only coherent with the player it was issued
+	// for: the one whose signature timestamp the /player request carried, the
+	// one the watch page names, or the one a WEB context's /player referenced.
+	// Empty means discover the player at resolve time, which is all a profile
+	// that sends no timestamp has to go on.
 	playerURL string
 	// webContext marks an Extraction built from an attested WEB /player context
 	// (see Client.ExtractWebContext) rather than the normal InnerTube chain. A

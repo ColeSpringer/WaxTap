@@ -61,6 +61,13 @@ func TestStripTCEVariant(t *testing.T) {
 			"https://www.youtube.com/s/player/abc123/player_es6.vflset/en_US/base.js",
 		},
 		{
+			// A _tcl build transforms differently from the regular build of its
+			// hash, so a context that names it must be solved with it.
+			"tcl kept as served",
+			"https://www.youtube.com/s/player/abc123/player_es6_tcl.vflset/en_US/base.js",
+			"https://www.youtube.com/s/player/abc123/player_es6_tcl.vflset/en_US/base.js",
+		},
+		{
 			"embed build unchanged",
 			"https://www.youtube.com/s/player/abc123/player_embed_es6.vflset/en_US/base.js",
 			"https://www.youtube.com/s/player/abc123/player_embed_es6.vflset/en_US/base.js",

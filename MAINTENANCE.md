@@ -53,6 +53,11 @@ curl -s 'https://www.youtube.com/s/player/<hash>/player_ias.vflset/en_US/base.js
   -o base.real.js
 ```
 
+Take the build the failure names (`[player <url> sts=...]` in a solve error):
+each variant (`player_es6`, `player_ias`, and their `_tcl` forms) is a
+different file. `-v` logs the URL only when the player is fetched, which a
+cached one is not; add `--no-cache` to see it there.
+
 Raw YouTube artifacts are git-ignored for licensing reasons. Use them to create
 an authored, minimized fixture; never commit them.
 
@@ -61,7 +66,7 @@ an authored, minimized fixture; never commit them.
 | Symptom | Start here |
 |---|---|
 | Bot wall, stale client, playability `ERROR` | `internal/clientident`, `youtube/profile.go` |
-| Signature or `n` solve failure | `youtube/internal/resolver/solver.go`, `env.js` |
+| Signature or `n` solve failure | `youtube/internal/resolver/solver.go`, `env.js`; `keyed.go` for a `_tcl` player |
 | WEB `/player` is `UNPLAYABLE` while mobile works | `youtube/internal/resolver/cipher.go`, player discovery |
 | Player response shape changed | `youtube/playerresponse.go` |
 | Chapters missing under `--full` | `youtube/watchpagedata.go`, `youtube/chapters.go` |
@@ -79,6 +84,13 @@ candidates, and requires consensus. Common failures:
   changing `stsPatterns`.
 - Parse/compile failure: check whether the current player uses JavaScript syntax
   unsupported by goja.
+- `no descrambler candidates` or `0 distinct valid result(s)` on a `_tcl` player
+  (its `sts` ends in `001`): `keyed.go` finds that build's descrambler through
+  its keyed string table. Check that `findStringPool` finds the table, that the
+  `x[d[k^C]](d[k^C],d[k^C])` call matches `fingerprint`, and that `planCall`
+  reads how the key variable is initialized (a state slot in ES6 builds, `b^a`
+  with a branch selector in ES5 ones). A `_tcl` build never solves with the
+  regular build of its hash.
 
 Update this runbook when a recovery path or runtime control changes.
 

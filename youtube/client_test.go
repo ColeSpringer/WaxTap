@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -226,6 +227,52 @@ func TestExtractExcluding_WatchPageIsIndependentAttempt(t *testing.T) {
 	}
 }
 
+// TestExtract_WatchPagePinsItsOwnPlayer covers YouTube serving two player
+// versions at once. A watch page's embedded response belongs to the player that
+// page names, so its n must be solved with that player and not with whichever
+// one a later discovery fetch is served.
+func TestExtract_WatchPagePinsItsOwnPlayer(t *testing.T) {
+	login := readFixture(t, "player_login_required.json")
+	html := readFixture(t, "watch_page.html")
+	page := func(hash string) []byte {
+		tag := `<script src="/s/player/` + hash + `/player_es6_tcl.vflset/en_US/base.js"></script>`
+		return append(append([]byte{}, html...), tag...)
+	}
+	var watches int
+	var players []string
+	c := newTestClientWith(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case r.URL.Path == "/watch":
+			watches++
+			if watches == 1 {
+				return fixtureResp(http.StatusOK, page("aaaa1111")), nil
+			}
+			return fixtureResp(http.StatusOK, page("bbbb2222")), nil
+		case strings.HasSuffix(r.URL.Path, "/base.js"):
+			players = append(players, r.URL.Path)
+			return fixtureResp(http.StatusOK, []byte(stsBaseJS)), nil
+		case strings.HasSuffix(r.URL.Path, "/v1/player"):
+			return fixtureResp(http.StatusOK, login), nil
+		}
+		return fixtureResp(http.StatusNotFound, nil), nil
+	}), []ClientProfile{makeProfile(profileAndroidVR)}, nil)
+
+	ext, err := c.Extract(context.Background(), "testVideo01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ext.Attempt() != AttemptWatchPage {
+		t.Fatalf("attempt = %q, want watch-page", ext.Attempt())
+	}
+	// stsBaseJS has no descrambler, so the solve itself fails; which player was
+	// fetched for it is the point.
+	_, _ = c.sabrDescrambleHook(ext.video.ID, ext.playerURL)(context.Background(), "https://rr1.googlevideo.com/videoplayback?n=abc")
+	want := []string{"/s/player/aaaa1111/player_es6_tcl.vflset/en_US/base.js"}
+	if !slices.Equal(players, want) {
+		t.Errorf("players fetched = %v, want %v (the watch page's own)", players, want)
+	}
+}
+
 func TestExtractExcluding_DefaultChainWatchPageIsNotSubstitution(t *testing.T) {
 	// A normal fallback through the default chain is not a client substitution.
 	login := readFixture(t, "player_login_required.json")
@@ -350,11 +397,17 @@ func TestExtract_WEBSendsSignatureTimestamp(t *testing.T) {
 		return fixtureResp(http.StatusNotFound, nil), nil
 	}), []ClientProfile{makeProfile(profileWeb)}, &fakeProvider{resp: potoken.Response{Token: "TOK"}})
 
-	if _, err := c.Extract(context.Background(), "testVideo01"); err != nil {
+	ext, err := c.Extract(context.Background(), "testVideo01")
+	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(playerBody), `"signatureTimestamp":19834`) {
 		t.Errorf("WEB /player body missing signatureTimestamp: %s", playerBody)
+	}
+	// The response was issued against that timestamp's player, so its n and
+	// signatures are solved with the same one.
+	if want := "https://www.youtube.com/s/player/abcd1234ef/player_ias.vflset/en_US/base.js"; ext.playerURL != want {
+		t.Errorf("playerURL = %q, want %q (the player the timestamp was read from)", ext.playerURL, want)
 	}
 	// Discovery must use the requested video; it lands in the watch page ?v=.
 	if watchVideoID != "testVideo01" {

@@ -27,7 +27,7 @@ var errCipherTimeout = fmt.Errorf("%w: cipher JS execution timed out", waxerr.Er
 type playerProgram struct {
 	playerURL    string
 	program      *goja.Program // full base.js, IIFE unwrapped to global scope
-	descramblers []candidate   // direct-stmt alr/yes matches, resolved by consensus
+	descramblers []candidate   // alr/yes matches, plain or keyed, resolved by consensus
 	compileErr   error         // parse/unwrap/compile/no-candidate failure (wraps ErrCipherSolve)
 
 	// sts is the signature timestamp parsed from base.js. stsOK is false when no

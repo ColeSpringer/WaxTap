@@ -68,6 +68,11 @@ type Resolver interface {
 // is separate from Resolver so injected resolvers do not need to support player
 // inspection.
 type PlayerInspector interface {
+	// PlayerURL returns the base.js URL rc selects: rc.PlayerURL when set,
+	// otherwise the current player discovered from rc.VideoID. A caller that
+	// sends a player's signature timestamp keeps this URL and passes it back as
+	// rc.PlayerURL, so the response is solved with the player it was issued for.
+	PlayerURL(ctx context.Context, rc Context) (string, error)
 	// SignatureTimestamp returns the signature timestamp embedded in base.js.
 	// rc.PlayerURL selects the player directly; otherwise discovery starts from
 	// rc.VideoID. A compiled player without a recognized timestamp returns zero.

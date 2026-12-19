@@ -284,11 +284,10 @@ func (c *Client) buildSABRConfig(ctx context.Context, ext *Extraction, formatInd
 }
 
 // sabrDescrambleHook returns an n-parameter solver bound to videoID. When
-// playerURL is set (the WEB-context path), the solver descrambles against that
-// exact base.js instead of one discovered from the video, because YouTube
-// A/B-tests base.js per visitor and the context's n is only coherent with the
-// player its /player referenced. It returns nil when the configured resolver
-// does not support player inspection.
+// playerURL is set (see Extraction.playerURL), the solver descrambles against
+// that exact base.js instead of one discovered from the video, because the n is
+// only coherent with the player the response was issued for. It returns nil
+// when the configured resolver does not support player inspection.
 func (c *Client) sabrDescrambleHook(videoID, playerURL string) func(context.Context, string) (string, error) {
 	if c.inspector == nil {
 		return nil

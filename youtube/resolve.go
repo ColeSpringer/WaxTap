@@ -60,9 +60,10 @@ func (c *Client) ResolveWithFailure(ctx context.Context, ext *Extraction, format
 	}
 
 	stream, err := c.resolver.Resolve(ctx, resolver.Context{
-		VideoID: ext.video.ID,
-		Headers: streamHeaders(ext.profile),
-		Token:   token,
+		VideoID:   ext.video.ID,
+		PlayerURL: ext.playerURL,
+		Headers:   streamHeaders(ext.profile),
+		Token:     token,
 	}, resolver.Candidate{
 		URL:             rf.URL,
 		SignatureCipher: rf.SignatureCipher,

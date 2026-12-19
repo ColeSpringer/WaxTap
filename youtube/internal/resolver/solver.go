@@ -26,6 +26,8 @@ import (
 //     definitions (the descrambler among them) are reachable.
 //  3. findDescramblers - fingerprint the descrambler(s) by AST shape: a
 //     top-level function whose direct body has an obj.method("alr","yes") call.
+//     A _tcl build hides that call behind a keyed string table; keyed.go
+//     recovers the key and the call that delivers it.
 //  4. a per-candidate driver constructs the player's URL object, sets n / the
 //     signature, invokes the lone transform method, and reads the result back.
 //  5. consensus (jsvm.go) runs every candidate and requires exactly one distinct
@@ -162,21 +164,37 @@ func unwrapPlayer(js string, iife *ast.FunctionLiteral, argName string) (string,
 // obj.method("alr","yes") statement). Each is paired with a compiled driver that
 // references it. Matching only a direct body statement (not nested calls)
 // mirrors yt-dlp and avoids tagging a helper's enclosing function.
+//
+// In a _tcl build the same call reads its three strings from a keyed table, so
+// it is matched by table position instead (keyed.go) and the driver is given
+// the state write or arguments that deliver the key.
 func findDescramblers(playerURL string, iife *ast.FunctionLiteral) []candidate {
 	if iife.Body == nil {
 		return nil
 	}
+	pool, keyed := findStringPool(iife.Body.List)
 	var cands []candidate
+	add := func(d defSite, plan callPlan) {
+		driver, err := goja.Compile(playerURL+"#driver:"+d.name, driverSource(d.ref, plan), false)
+		if err != nil {
+			return // a driver that does not compile is not a candidate
+		}
+		cands = append(cands, candidate{name: d.name, ref: d.ref, driver: driver})
+	}
 	for _, st := range iife.Body.List {
 		for _, d := range funcDefs(st) {
-			if !hasAlrYes(d.fl) {
+			if hasAlrYes(d.fl) {
+				add(d, callPlan{args: descramblerArgs})
 				continue
 			}
-			driver, err := goja.Compile(playerURL+"#driver:"+d.name, driverSource(d.ref), false)
-			if err != nil {
-				continue // the template is static; a compile failure can only mean skip
+			if !keyed {
+				continue
 			}
-			cands = append(cands, candidate{name: d.name, ref: d.ref, driver: driver})
+			for _, kc := range pool.keyedCalls(d.fl) {
+				if plan, ok := planCall(d.fl, kc, descramblerArgs); ok {
+					add(d, plan)
+				}
+			}
 		}
 	}
 	return cands
@@ -281,17 +299,34 @@ func hasAlrYes(fl *ast.FunctionLiteral) bool {
 	return false
 }
 
+// descramblerArgs are the descrambler's own arguments as the driver passes
+// them: the URL, the signature's parameter name, and the encoded signature.
+var descramblerArgs = []string{
+	`"https://youtube.com/watch?v=waxtap"`,
+	`"s"`,
+	`__wt_sig===undefined?undefined:encodeURIComponent(__wt_sig)`,
+}
+
 // driverSource is yt-dlp's URL-object driver, parameterized by the descrambler
-// reference expression. It reads the inputs from the globals __wt_n / __wt_sig
-// (set per call) and returns {sig, n}; the caller reads the field it needs. The
-// signature rides in as the descrambler's encoded third argument and is read back
-// via get("s") + decodeURIComponent; n is applied with set("n") after
-// construction. The transform is the lone callable prototype member that is not
-// constructor/set/get/clone (the typeof guard skips a data property ordered ahead
-// of it).
-func driverSource(ref string) string {
-	return `(function(){var DESC=` + ref + `;if(typeof DESC!=="function")return null;
-var url=DESC("https://youtube.com/watch?v=waxtap","s",__wt_sig===undefined?undefined:encodeURIComponent(__wt_sig));
+// reference expression and the call that reaches it. It reads the inputs from
+// the globals __wt_n / __wt_sig (set per call) and returns {sig, n}; the caller
+// reads the field it needs. The signature rides in as the descrambler's encoded
+// third argument and is read back via get("s") + decodeURIComponent; n is
+// applied with set("n") after construction. The transform is the lone callable
+// prototype member that is not constructor/set/get/clone (the typeof guard skips
+// a data property ordered ahead of it).
+//
+// plan.prelude runs first: it writes the state slot a keyed descrambler reads
+// its key from.
+//
+// The candidate is called on a throwaway object. The player is sloppy-mode
+// code, so a bare call would pass the global object as this, and a candidate
+// that is really a constructor (the ES5 builds' SABR request class carries the
+// same alr/yes statement) would assign its fields over the player's globals,
+// some of them functions the real descrambler needs, and fail every later solve.
+func driverSource(ref string, plan callPlan) string {
+	return `(function(){` + plan.prelude + `var DESC=` + ref + `;if(typeof DESC!=="function")return null;
+var url=DESC.call({},` + strings.Join(plan.args, ",") + `);
 if(!url||typeof url.set!=="function")return null;
 url.set("n",__wt_n);
 var proto=Object.getPrototypeOf(url);

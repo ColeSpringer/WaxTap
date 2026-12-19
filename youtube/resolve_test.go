@@ -56,6 +56,22 @@ func newExtraction(profile ClientProfile) *Extraction {
 	}
 }
 
+// TestResolve_PassesPinnedPlayer checks the resolver is handed the player the
+// extraction was made against, so it does not discover one of its own.
+func TestResolve_PassesPinnedPlayer(t *testing.T) {
+	fr := &fakeResolver{stream: resolver.Stream{URL: "https://signed/"}}
+	c := New(Config{Resolver: fr})
+	ext := newExtraction(makeProfile(profileAndroidVR))
+	ext.playerURL = "https://www.youtube.com/s/player/abcd1234ef/player_es6_tcl.vflset/en_US/base.js"
+
+	if _, err := c.Resolve(context.Background(), ext, 0); err != nil {
+		t.Fatal(err)
+	}
+	if fr.gotCtx.PlayerURL != ext.playerURL {
+		t.Errorf("resolver PlayerURL = %q, want %q", fr.gotCtx.PlayerURL, ext.playerURL)
+	}
+}
+
 func TestResolve_NoTokenNeeded(t *testing.T) {
 	fr := &fakeResolver{stream: resolver.Stream{URL: "https://signed/"}}
 	c := New(Config{Resolver: fr})

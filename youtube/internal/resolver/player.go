@@ -289,6 +289,12 @@ func decipherCipher(sess *solveSession, cipher string) (base, sigParam, sigValue
 	return base, sigParam, decoded, nil
 }
 
+// PlayerURL returns the base.js URL rc selects: the caller-supplied one if
+// present, else the discovered (and cached) current player URL.
+func (p *Player) PlayerURL(ctx context.Context, rc Context) (string, error) {
+	return p.playerURL(ctx, rc)
+}
+
 // playerURL returns the base.js URL: the caller-supplied one if present, else the
 // discovered (and cached) current player URL.
 func (p *Player) playerURL(ctx context.Context, rc Context) (string, error) {
@@ -306,19 +312,24 @@ func (p *Player) playerURL(ctx context.Context, rc Context) (string, error) {
 // as data rather than statically locatable functions, so the whole-player solver
 // cannot drive them. The regular build of the same player hash implements the
 // identical transforms (same signatureTimestamp, same output), and the solver
-// handles it, so this keeps WaxTap on the solvable variant now that YouTube
-// serves _tce from the watch page. A URL without the _tce marker is unchanged.
+// handles it, so this keeps WaxTap on the solvable variant when YouTube serves
+// _tce from the watch page. A URL without the _tce marker is unchanged.
+//
+// A _tcl build is left alone. It is its own player: its signatureTimestamp
+// (the regular one with 001 appended) and both transforms differ from the
+// regular build's, so URLs issued against it only solve with it. The solver
+// handles it directly (keyed.go).
 func stripTCEVariant(playerURL string) string {
 	return strings.Replace(playerURL, "_tce.vflset", ".vflset", 1)
 }
 
 // discoverPlayerURL finds the current base.js URL from the watch page, falling
-// back to the embed page. The watch page now serves the "trusted client
-// experiment" (_tce) build; stripTCEVariant rewrites it to the regular
+// back to the embed page. When the watch page serves the "trusted client
+// experiment" (_tce) build, stripTCEVariant rewrites it to the regular
 // player_es6 build of the same player, which the whole-player solver and
-// signature-timestamp patterns target. The embedded player_embed_es6 build
-// (served from /embed) is minified differently and is only a fallback for the
-// rare video whose watch page omits the player.
+// signature-timestamp patterns target; a _tcl build is used as served. The
+// embedded player_embed_es6 build (served from /embed) is minified differently
+// and is only a fallback for the rare video whose watch page omits the player.
 func (p *Player) discoverPlayerURL(ctx context.Context, videoID string) (string, error) {
 	sources := []string{
 		// Regular player_es6 build (yt-dlp parity). bpctr/has_verified clear the
@@ -335,12 +346,22 @@ func (p *Player) discoverPlayerURL(ctx context.Context, videoID string) (string,
 			lastErr = err
 			continue
 		}
-		if path := baseJSPathRe.Find(body); path != nil {
-			return stripTCEVariant("https://www.youtube.com" + string(path)), nil
+		if playerURL := PlayerURLInPage(body); playerURL != "" {
+			return stripTCEVariant(playerURL), nil
 		}
 		lastErr = fmt.Errorf("%w: base.js URL not found at %s", waxerr.ErrExtractionFailed, src)
 	}
 	return "", lastErr
+}
+
+// PlayerURLInPage returns the base.js URL a watch or embed page names, or ""
+// when it names none. The player response embedded in a watch page was issued
+// for that player.
+func PlayerURLInPage(body []byte) string {
+	if path := baseJSPathRe.Find(body); path != nil {
+		return "https://www.youtube.com" + string(path)
+	}
+	return ""
 }
 
 // program returns the compiled player for playerURL, using the in-memory program
