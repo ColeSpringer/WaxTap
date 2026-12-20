@@ -27,21 +27,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// schemaVersion tags JSON output so callers can handle shape changes. Version 1 is
-// the pre-1.0 baseline. Version 2 dropped the redundant outputFormat field from
-// non-transcoded local results, and itag from local formats, which do not come
-// from a YouTube format.
-//
-// Version 3 made every failure in every document the same object. A playlist
-// item's error was a raw string, a batch item's was a different raw string, and
-// only the top-level envelope carried a machine-readable code, so a consumer
-// aggregating a run had to grep prose to tell a missing PO token from a bad
-// path. All three are now {code, message} through the one classifier. In the
-// same pass: error and not-run batch items stopped carrying an output path they
-// never wrote, batch summary counts became unconditional (an absent key no
-// longer has to be read as zero) and gained a total, and chapterCount is omitted
-// rather than asserting 0 when chapters were never fetched.
-const schemaVersion = 3
+// schemaVersion tags JSON output so callers can handle shape changes.
+const schemaVersion = 4
 
 // appEnv carries the per-invocation client, resolved config, IO writers, and
 // logger. Commands obtain one with setup at the top of their RunE.

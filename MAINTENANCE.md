@@ -294,16 +294,20 @@ configured (`--session-url`, else `--player-context-url`, else
 `--potoken-url`; the `--json` entry's `via` names which), with `--api-key` in
 the header, sent once. The `ping` line reports the daemon's own words: the
 scope it checked (`tenant`, or `daemon` when a keyed daemon got no key), its
-reason (`ok`, `no-session`, `busy`, `probe-failed`), how many launches failed
-and whether the browser is closed for idleness (both below), whether the
-daemon is `keyed`, and a browser relaunch when the probe made one. The `--json` ping entry also carries
-`status`: healthy, answered, not-offered, or failed. `no-session` names three
+reason (`ok`, `no-session`, `busy`, `probe-failed`), how many launches failed,
+how many sessions YouTube refused, and whether the browser is closed for
+idleness (all below), whether the daemon is `keyed`, and a browser relaunch
+when the probe made one. The `--json` ping entry also carries
+`status`: healthy, answered, not-offered, or failed, and, on a ping that did
+not fail, `reasonDetail`: the daemon's own account beside its reason (its
+`error`), such as why it has no session. `no-session` names three
 daemons: one between sessions, whose next request establishes one; one asleep,
 whose idle timeout (WaxSeal's `--idle-timeout`) closed every tenant's session
-and then the browser; and one whose launches failed, which WaxSeal serves
+and then the browser; and one that cannot get a session, because its launches
+fail or YouTube refuses the sessions it launches, which WaxSeal serves
 through instead of exiting and keeps at 200 under the same word. The ping
 tells them apart, and the last two can both hold: a daemon whose launches
-fail goes to sleep like any other and keeps its count. A daemon asleep says
+fail goes to sleep like any other and keeps its counts. A daemon asleep says
 `browser_idle`: the line adds `browser idle`, the `--json` entry carries
 `browserIdle`, and a keyless ping of a keyed daemon reads
 `daemon no-session`, the one answer at that scope that is neither `ok` nor
@@ -316,17 +320,33 @@ verdict: a tenant probe that confirmed a loss and then found the browser
 closed still answers `probe-failed`, and the run fails on it with
 `browser idle` on the `FAILED` line. Failed launches
 show as `consecutive_launch_failures`: above 0 the line adds the count
-(`2 launches failed`), the `--json` entry carries `launchFailures`,
-`launchError` (the daemon's account of the last one) and `retryAfterSeconds`
-(what is left of the cool-down in which it refuses without launching again),
-and a `doctor-caveat` note says all three. The verdict stays the daemon's, so
+(`2 launches failed`), the `--json` entry carries `launchFailures` and
+`retryAfterSeconds` (what is left of the cool-down in which it refuses without
+launching again), its `reasonDetail` is the daemon's account of the last
+failed launch, and a `doctor-caveat` note says all three. The verdict stays the daemon's, so
 the ping is still healthy; the endpoint probes after it are what fail, with
 the refusal and its `Retry-After`. A probe can also fail on such a tenant (the
 browser check that follows a `no-session` finds it wedged): the body's one
 `error` is then the probe's, so the entry keeps `launchFailures`, sets no
-`launchError`, names the count on the `FAILED` line, and its wait is the
+`reasonDetail`, names the count on the `FAILED` line, and its wait is the
 refusal's own, a `Retry-After` header or else the body's
-`retry_after_seconds`. The run's `--api-key`
+`retry_after_seconds`. Refused sessions show as
+`consecutive_attestation_refusals`, in every tenant answer: the sessions
+YouTube refused since one last passed the daemon's streaming proof, counted
+apart from failed launches. Unlike the launch count it outlives the wait and a
+session launched since, so it can stand beside `ok`, whose session has then
+not passed the proof yet. The line adds it (`4 sessions refused`), the
+`--json` entry carries `attestationRefusals` and, inside the wait,
+`retryAfterSeconds`, its `reasonDetail` quotes the refusal while the refused
+session is the daemon's last, and a `doctor-caveat` note says the count, then
+the wait or that the current session has not passed its proof, and to check
+the daemon's timezone against its IP's location. The count already says what
+failed, so the note leaves the refusal's account to `reasonDetail`. Beside
+failed launches the launch note states the wait. Neither note is printed
+when a session or player-context probe then succeeds: WaxSeal serves those
+only from a session that passed its proof, which ends both runs, so the
+daemon recovered during the check, and the line keeps the counts the ping
+saw. A token probe is not that evidence, since minting runs no proof. The run's `--api-key`
 and the daemon's keying are compared: a key given to a keyless daemon is not
 checked, and a keyed daemon asked without one answers the endpoint probes at
 daemon scope. Either mismatch is a `doctor-caveat` note. A 200 is healthy or a benign window and
@@ -364,6 +384,17 @@ code here is specific to it: a wait inside the 60 s cap is slept through and
 the one retry is the request that launches again, and a longer one is reported
 with the wait in the hint and parks the context arm for it, as the bot check's
 does. `doctor`'s ping is what names the state (above).
+
+YouTube refuses a WaxSeal session whose browser timezone is far from where the
+daemon's IP appears to be, and a refused session streams only the first
+minute of a video. WaxSeal retires each one and launches another, at once for
+the first three in a row and then on the failed-launch schedule, refusing
+what needs a session meanwhile: a context as `player-context-failed` with the
+`Retry-After`. WaxTap takes that wait as it takes a failed launch's, and no
+code here is specific to it either. The run counts apart from failed launches
+and lasts until a session passes its streaming proof, past the wait.
+`doctor`'s ping names it (above), and library callers read it from
+`SidecarHealth.AttestationRefusals`.
 
 A daemon run with `--idle-timeout` closes its browser once nothing has needed
 it for that long and launches it again for the next request that does: a
@@ -584,6 +615,8 @@ token decides it: check that the sidecar serves its browser's own token
 ID), since a token from its own attestation, or a bad one, gets the preview. A
 session YouTube refuses caps the same way whatever the token; WaxSeal replaces
 those itself, and WaxTap reports a session whose fresh context capped twice.
+`doctor`'s ping counts the sessions YouTube refused since one last passed
+(`4 sessions refused`).
 
 A round whose response stops arriving part way is a different thing: the stall
 timeout (`stallTimeoutSeconds`, 30 s) cuts it, and the stream resumes. The

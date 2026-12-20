@@ -248,11 +248,12 @@ func (r sidecarReporter) invalidate(ctx context.Context, inv potoken.SessionInva
 // shared browser, so the next request that needs a session pays for a browser
 // launch and an attestation first. A daemon-scope probe answers the same word
 // then, with OK false, since no browser runs and nothing is wrong. The third
-// tried to establish a session and was refused, by YouTube or by its own
-// browser, and since WaxSeal serves through a failed launch instead of
-// exiting it answers the same word. BrowserIdle names the second and
-// LaunchFailures the third, and neither rules the other out: a daemon whose
-// launches fail goes to sleep like any other and keeps its count.
+// tried to get a session and could not: its launches failed, at YouTube or in
+// its own browser, or YouTube refused the sessions it launched, which WaxSeal
+// retires. WaxSeal serves through both instead of exiting, so it answers the
+// same word. BrowserIdle names the second, and LaunchFailures and
+// AttestationRefusals the third, and none rules the others out: a daemon whose
+// launches fail goes to sleep like any other and keeps its counts.
 type SidecarHealth struct {
 	// OK reports a live session (a tenant probe) or a running browser (a daemon
 	// probe). It is false inside the benign windows, which are still healthy.
@@ -265,19 +266,30 @@ type SidecarHealth struct {
 	Reason string
 	// Error is the daemon's own account of a probe that was not ok, capped
 	// like a refusal's reason. A healthy no-session whose LaunchFailures is
-	// above 0 gives the last failed launch's; a ping that failed gives the
-	// probe's own failure whatever the count, since the body has one field
-	// for both. Empty when it gave none.
+	// above 0 gives the last failed launch's, and one whose last session
+	// YouTube refused gives that refusal; a ping that failed gives the
+	// probe's own failure whatever the counts, since the body has one field
+	// for all of them. Empty when it gave none.
 	Error string
 	// LaunchFailures counts the session launches in a row that failed, 0 once
 	// a session attests and from a daemon that predates the field. Above 0
 	// the tenant has no session because it could not get one, and every
 	// request that needs one is refused until a launch succeeds.
 	LaunchFailures int
-	// RetryAfter is what is left of the cool-down a failed launch opened,
-	// inside which the daemon refuses without launching again. Zero when none
-	// is open. A ping that failed carries the same wait on its error, unless
-	// a Retry-After header stated another.
+	// AttestationRefusals counts the sessions YouTube refused since one last
+	// passed WaxSeal's streaming proof: 0 once one passes, at daemon scope,
+	// and from a daemon that predates the field. A refused session streams
+	// only the first minute of a video, so WaxSeal retires it and launches
+	// another, at once for the first few in a row and after a wait
+	// (RetryAfter) past them. Unlike LaunchFailures the count outlives the
+	// wait and the launch of a fresh session, which counts as held only once
+	// it passes the proof: beside a live session it says that one has not
+	// passed it yet.
+	AttestationRefusals int
+	// RetryAfter is what is left of the cool-down failed launches or refused
+	// sessions opened, inside which the daemon refuses without launching
+	// again. Zero when none is open. A ping that failed carries the same wait
+	// on its error, unless a Retry-After header stated another.
 	RetryAfter time.Duration
 	// BrowserRelaunched reports that the probe found the shared browser gone
 	// and relaunched it before answering, which otherwise shows only in the
@@ -329,18 +341,18 @@ const sidecarPingTimeout = 110 * time.Second
 //
 // The verdict is the daemon's. A 200 is healthy, or a benign window that
 // strict keeps at 200 (no-session, busy), and returns the health with a nil
-// error. That includes a no-session whose LaunchFailures is above 0: the probe
-// observed no loss, so the daemon keeps it at 200, and the health says the
-// tenant cannot get a session. It includes one whose BrowserIdle is set too:
-// the daemon is asleep, the ping did not wake it, and so it cannot say
-// whether a browser would start; the request that wakes the daemon finds
-// out. A 200 whose JSON carries no health body counts as answered, which is
-// all a daemon that is not WaxSeal can say; one that is not JSON is the
-// unusable response it is from any sidecar. A 503 is the loss the probe
-// confirmed, returned as a [SidecarResponseError] whose Code is the reason,
-// whose Reason is the daemon's account, and whose RetryAfter is the wait it
-// stated (a Retry-After header, else the body's retry_after_seconds, as on
-// any refusal), beside the decoded health; so is a 200 whose reason is
+// error. That includes a no-session whose LaunchFailures or AttestationRefusals
+// is above 0: the probe observed no loss, so the daemon keeps it at 200, and
+// the health says why the tenant has no session. It includes one whose
+// BrowserIdle is set too: the daemon is asleep, the ping did not wake it, and
+// so it cannot say whether a browser would start; the request that wakes the
+// daemon finds out. A 200 whose JSON carries no health body counts as
+// answered, which is all a daemon that is not WaxSeal can say; one that is not
+// JSON is the unusable response it is from any sidecar. A 503 is the loss the
+// probe confirmed, returned as a [SidecarResponseError] whose Code is the
+// reason, whose Reason is the daemon's account, and whose RetryAfter is the
+// wait it stated (a Retry-After header, else the body's retry_after_seconds,
+// as on any refusal), beside the decoded health; so is a 200 whose reason is
 // "probe-failed", which a daemon that predates ?strict sends where a 503 goes
 // today. Any other status is the refusal it is everywhere else (401 for a
 // wrong key, 404 from a daemon with no /ping), and a connection failure is a
@@ -394,15 +406,16 @@ func sidecarPingURL(baseURL string) (string, error) {
 // else it carries, is not one: a refusal envelope, or what a daemon that is
 // not WaxSeal answers /ping with.
 type sidecarHealthBody struct {
-	OK                *bool  `json:"ok"`
-	Probe             string `json:"probe"`
-	Reason            string `json:"reason"`
-	Error             string `json:"error"`
-	BrowserRelaunched bool   `json:"browser_relaunched"`
-	BrowserIdle       bool   `json:"browser_idle"`
-	Keyed             *bool  `json:"keyed"`
-	LaunchFailures    int    `json:"consecutive_launch_failures"`
-	RetryAfterSeconds int    `json:"retry_after_seconds"`
+	OK                  *bool  `json:"ok"`
+	Probe               string `json:"probe"`
+	Reason              string `json:"reason"`
+	Error               string `json:"error"`
+	BrowserRelaunched   bool   `json:"browser_relaunched"`
+	BrowserIdle         bool   `json:"browser_idle"`
+	Keyed               *bool  `json:"keyed"`
+	LaunchFailures      int    `json:"consecutive_launch_failures"`
+	AttestationRefusals int    `json:"consecutive_attestation_refusals"`
+	RetryAfterSeconds   int    `json:"retry_after_seconds"`
 }
 
 // pingSidecar is one strict ping of endpoint. A health body arrives with a 200
@@ -445,22 +458,23 @@ func pingSidecar(ctx context.Context, client *http.Client, endpoint, apiKey stri
 	// Capped like a refusal's fields: the words are the daemon's, never raw
 	// bytes of whatever answered.
 	h := SidecarHealth{
-		OK:                *body.OK,
-		Probe:             capRunes(strings.TrimSpace(body.Probe), sidecarCodeRunes),
-		Reason:            capRunes(strings.TrimSpace(body.Reason), sidecarCodeRunes),
-		Error:             capRunes(strings.TrimSpace(body.Error), sidecarReasonRunes),
-		BrowserRelaunched: body.BrowserRelaunched,
-		BrowserIdle:       body.BrowserIdle,
-		Keyed:             body.Keyed != nil && *body.Keyed,
-		LaunchFailures:    max(body.LaunchFailures, 0),
-		RetryAfter:        time.Duration(max(body.RetryAfterSeconds, 0)) * time.Second,
+		OK:                  *body.OK,
+		Probe:               capRunes(strings.TrimSpace(body.Probe), sidecarCodeRunes),
+		Reason:              capRunes(strings.TrimSpace(body.Reason), sidecarCodeRunes),
+		Error:               capRunes(strings.TrimSpace(body.Error), sidecarReasonRunes),
+		BrowserRelaunched:   body.BrowserRelaunched,
+		BrowserIdle:         body.BrowserIdle,
+		Keyed:               body.Keyed != nil && *body.Keyed,
+		LaunchFailures:      max(body.LaunchFailures, 0),
+		AttestationRefusals: body.AttestationRefusals,
+		RetryAfter:          time.Duration(max(body.RetryAfterSeconds, 0)) * time.Second,
 	}
 	if resp.StatusCode == http.StatusServiceUnavailable || h.Reason == sidecarPingReasonProbeFailed {
 		// The loss the daemon confirmed, as the refusal it is: the reason where
 		// a code goes, the daemon's account where a reason goes, and the wait
 		// stated on it, read as a refusal's is: a Retry-After header (a
 		// proxy's, on a ping) wins over the body's retry_after_seconds, which
-		// is the cool-down a failed launch left open.
+		// is the cool-down failed launches or refused sessions left open.
 		r := sidecarRefusal{Reason: h.Error, Code: h.Reason, RetryAfter: h.RetryAfter}
 		if d, ok := httpx.ParseRetryAfter(resp.Header); ok {
 			r.RetryAfter = d
@@ -522,8 +536,12 @@ const (
 	// details both carry a browser trace passes 8 KiB once JSON-escaped; a
 	// limit under the envelope cuts the document and loses the code with it.
 	sidecarErrorBodyLimit = 64 << 10 // 64 KiB
-	sidecarReasonRunes    = 200      // cap on an extracted reason
-	sidecarCodeRunes      = 64       // cap on an extracted code
+	// A reason is the daemon's account, which WaxSeal builds by nesting its
+	// causes: a refused session's runs to about 240 runes and ends on what
+	// YouTube did. The cap leaves room for that and still cuts a browser
+	// trace short.
+	sidecarReasonRunes = 512
+	sidecarCodeRunes   = 64 // cap on an extracted code
 )
 
 // SidecarCodeVideoUnavailable is the refusal code WaxTap acts on: the sidecar's

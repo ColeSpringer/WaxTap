@@ -96,7 +96,7 @@ local file, `transcode` and `normalize` also a directory (`-r` recurses), and
   categories attach with `=`, as in `--sponsorblock=sponsor,selfpromo`. A
   failed lookup delivers the audio uncut with a warning;
   `--sponsorblock-on-error fail` makes it an error.
-- Scripting: `--json` is a stable contract (`schemaVersion` 3) and `--quiet`
+- Scripting: `--json` is a stable contract (`schemaVersion` 4) and `--quiet`
   prints only the output path. Failures are `{"code", "message"}` objects; a
   refused playlist adds `kind` (`not-found`, `private`, or `unviewable`).
   `--list --json` carries the playlist's `author` and the `videoCount` YouTube

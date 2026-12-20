@@ -95,6 +95,7 @@ func newDoctorCmd() *cobra.Command {
 			rep.Sidecars = probeSidecars(cmd.Context(), env.sidecars, probeID, env.cfg.webContextTimeout)
 			noteSidecarKeying(env, rep.Sidecars)
 			noteSidecarLaunchFailures(env, rep.Sidecars)
+			noteSidecarRefusals(env, rep.Sidecars)
 			noteSidecarStreamToken(env, rep.Sidecars)
 
 			var lastErr error
@@ -163,7 +164,8 @@ type doctorReport struct {
 }
 
 // doctorAttempt is one candidate that failed during a check. Error is the
-// {code, message} object every schemaVersion 3 document reports failures as.
+// {code, message} object every document reports failures as since
+// schemaVersion 3.
 type doctorAttempt struct {
 	VideoID string    `json:"videoId"`
 	Error   errorJSON `json:"error"`
@@ -264,7 +266,7 @@ func doctorNote(rep *doctorReport) string {
 
 func emitDoctorJSON(env *appEnv, rep *doctorReport, lastErr error) error {
 	// The caveat is recorded as a note as well as kept under its own key: note
-	// is schema 3 and consumers read it, and notes[] is what every other
+	// is in the schema and consumers read it, and notes[] is what every other
 	// document carries, so a reader of notes[] needs no special case here.
 	if note := doctorNote(rep); note != "" {
 		env.note(noteDoctorCaveat, "%s", note)
@@ -329,8 +331,15 @@ type doctorSidecarProbe struct {
 	// whether the probe found the browser gone and relaunched it. Only the
 	// ping sets them, and a daemon that answered without a health body leaves
 	// them empty.
-	Probe             string `json:"probe,omitempty"`
-	Reason            string `json:"reason,omitempty"`
+	Probe  string `json:"probe,omitempty"`
+	Reason string `json:"reason,omitempty"`
+	// ReasonDetail is the daemon's own account beside its reason, set on a
+	// ping that did not fail whenever the daemon gave one: why it has no
+	// session (the last failed launch while launches are failing, else the
+	// refusal that retired its last session, else just that it has none), or
+	// why the probe was busy. A failed ping's account is of the probe, and is
+	// the entry's error. Only the ping sets it.
+	ReasonDetail      string `json:"reasonDetail,omitempty"`
 	BrowserRelaunched bool   `json:"browserRelaunched,omitempty"`
 	// BrowserIdle reports a daemon asleep: its idle timeout closed the shared
 	// browser, the ping left it closed, and the first endpoint probe that
@@ -341,15 +350,18 @@ type doctorSidecarProbe struct {
 	// whatever scope it answered at. Only the ping sets it.
 	Keyed bool `json:"keyed,omitempty"`
 	// LaunchFailures counts the daemon's session launches in a row that
-	// failed, whatever the ping's own verdict. Above 0 a "no-session" is a
-	// daemon that cannot get a session, not one that is only between
-	// sessions or asleep. LaunchError is its account of the last one, set
-	// only on a ping that did not fail: a failed ping's account is of the
-	// probe, and is the entry's error. On either, RetryAfterSeconds is what
-	// is left of the cool-down in which the daemon refuses without launching
-	// again. Only the ping sets them.
-	LaunchFailures int    `json:"launchFailures,omitempty"`
-	LaunchError    string `json:"launchError,omitempty"`
+	// failed, and AttestationRefusals the sessions YouTube refused since one
+	// last passed the daemon's streaming proof, both whatever the ping's own
+	// verdict. Above 0 either one makes a "no-session" a daemon that could
+	// not get a session that holds, not one only between sessions or
+	// asleep. The refused run also outlives its wait and a session launched
+	// since, so it can stand beside an "ok" whose session has not passed the
+	// proof yet. On a ping that did not fail RetryAfterSeconds is what is
+	// left of the cool-down, opened by either run, in which the daemon
+	// refuses without launching again; a failed ping's wait is its error's.
+	// Only the ping sets them.
+	LaunchFailures      int `json:"launchFailures,omitempty"`
+	AttestationRefusals int `json:"attestationRefusals,omitempty"`
 	// Status is the ping's verdict in one word, so a consumer reads it
 	// instead of deriving it from ok, statusCode, and the health fields:
 	// "healthy" (a health body whose reason is ok or a benign window),
@@ -451,12 +463,14 @@ func probeSidecars(ctx context.Context, s sidecarProviders, videoID string, budg
 		p.BrowserIdle = health.BrowserIdle
 		p.Keyed = health.Keyed
 		p.LaunchFailures = health.LaunchFailures
-		if p.OK && p.LaunchFailures > 0 {
-			// A healthy ping has no refusal to carry the daemon's account or
-			// its wait, and its account is then of the launch. A ping that
-			// failed states both on its error: the account is the probe's, and
-			// the wait is already the entry's, taken from the refusal above.
-			p.LaunchError = health.Error
+		p.AttestationRefusals = health.AttestationRefusals
+		if p.OK {
+			// A healthy ping has no refusal to carry the daemon's account of
+			// its reason or its wait, which failed launches and refused
+			// sessions both open. A ping that failed states both on its error:
+			// the account is the probe's, and the wait is already the entry's,
+			// taken from the refusal above.
+			p.ReasonDetail = health.Error
 			p.RetryAfterSeconds = ceilSeconds(health.RetryAfter)
 		}
 		// A daemon that offers no /ping, or a proxy in front of one that routes
@@ -641,8 +655,12 @@ func noteSidecarKeying(env *appEnv, probes []doctorSidecarProbe) {
 // without this the line reads as the daemon between sessions the same word
 // names, and the endpoint probes below it fail with nothing above them to say
 // why. A daemon asleep gets no note of its own: nothing failed, and its line
-// already says the browser is idle.
+// already says the browser is idle. Nor does one whose session or context
+// probe then succeeded (see sessionProved).
 func noteSidecarLaunchFailures(env *appEnv, probes []doctorSidecarProbe) {
+	if sessionProved(probes) {
+		return
+	}
 	for _, p := range probes {
 		if p.Endpoint != doctorProbePing || p.LaunchFailures == 0 || !p.OK {
 			continue
@@ -654,14 +672,67 @@ func noteSidecarLaunchFailures(env *appEnv, probes []doctorSidecarProbe) {
 		if p.RetryAfterSeconds > 0 {
 			note += fmt.Sprintf(", and it refuses requests for another %ds before launching again", p.RetryAfterSeconds)
 		}
-		// The account goes last and whole: it already says there is no
-		// session, in the daemon's words.
-		if p.LaunchError != "" {
-			note += ": " + p.LaunchError
+		// The account goes last and whole: in the daemon's words it says
+		// there is no session and where the last launch failed, which the
+		// count cannot.
+		if p.ReasonDetail != "" {
+			note += ": " + p.ReasonDetail
 		}
 		env.note(noteDoctorCaveat, "%s", note)
 		return
 	}
+}
+
+// noteSidecarRefusals says what a healthy ping that counts sessions YouTube
+// refused does not: that YouTube refused them, and then how long the daemon
+// goes on refusing before it launches again, or, beside a session it holds,
+// that the session has not passed its streaming proof yet. WaxSeal counts the
+// run until a session passes and keeps the ping at 200 throughout, so without
+// this a daemon YouTube keeps refusing reads as ready once its wait is over.
+// Beside failed launches the launch note states the wait, which is the longer
+// of the two runs', so this one does not repeat it. The count already says
+// what failed, so the daemon's account of the refusal stays in the entry's
+// reasonDetail, unlike a launch's. The note ends on WaxSeal's first advice:
+// YouTube refuses a browser whose timezone is far from where the daemon's IP
+// appears to be. A session or context probe that then succeeded ended the
+// run, so it drops the note (see sessionProved).
+func noteSidecarRefusals(env *appEnv, probes []doctorSidecarProbe) {
+	if sessionProved(probes) {
+		return
+	}
+	for _, p := range probes {
+		if p.Endpoint != doctorProbePing || p.AttestationRefusals == 0 || !p.OK {
+			continue
+		}
+		note := "YouTube refused one of the daemon's sessions"
+		if p.AttestationRefusals > 1 {
+			note = fmt.Sprintf("YouTube refused %d of the daemon's sessions in a row", p.AttestationRefusals)
+		}
+		switch {
+		case p.Reason == "ok" || p.Reason == "busy":
+			note += ", and the current one has not passed its streaming proof yet"
+		case p.RetryAfterSeconds > 0 && p.LaunchFailures == 0:
+			note += fmt.Sprintf(", and it refuses requests for another %ds before launching again", p.RetryAfterSeconds)
+		}
+		env.note(noteDoctorCaveat, "%s; check the daemon's timezone against its IP's location", note)
+		return
+	}
+}
+
+// sessionProved reports whether an endpoint probe after the ping got a session
+// or a context. WaxSeal serves either only from a session that passed its
+// streaming proof, which ends a run of failed launches and one of refused
+// sessions alike, so the daemon recovered during the check and the notes on
+// those runs would tell of a state already over. A token proves nothing:
+// minting runs no proof, and a cached one needs no session. Neither does a
+// relayed verdict, which WaxSeal can answer from its negative cache first.
+func sessionProved(probes []doctorSidecarProbe) bool {
+	for _, p := range probes {
+		if (p.Endpoint == "session" || p.Endpoint == "player-context") && p.OK && p.Verdict == "" {
+			return true
+		}
+	}
+	return false
 }
 
 // noteSidecarStreamToken reports a player context that carried no po_token. Its
@@ -730,13 +801,17 @@ func pingFailureDetail(p doctorSidecarProbe) string {
 
 // pingStateParts words what a ping's health body said beyond its scope and
 // reason, in the one order both line shapes print it: the launches that had
-// failed, a browser closed for idleness (WaxSeal's own ping command words it
-// the same), the daemon's keying where the line states it, which the healthy
-// one does, and a relaunch the probe made. The first two explain a
-// no-session, so they sit nearest the reason.
+// failed and the sessions YouTube refused, in the order WaxSeal's own ping
+// command prints the two counts, a browser closed for idleness (worded as
+// that command words it), the daemon's keying where the line states it,
+// which the healthy one does, and a relaunch the probe made. The first three
+// explain a no-session, so they sit nearest the reason.
 func pingStateParts(p doctorSidecarProbe, keyed bool) []string {
 	var parts []string
-	if n := launchesFailed(p.LaunchFailures); n != "" {
+	if n := countPart(p.LaunchFailures, "launch failed", "launches failed"); n != "" {
+		parts = append(parts, n)
+	}
+	if n := countPart(p.AttestationRefusals, "session refused", "sessions refused"); n != "" {
 		parts = append(parts, n)
 	}
 	if p.BrowserIdle {
@@ -751,14 +826,14 @@ func pingStateParts(p doctorSidecarProbe, keyed bool) []string {
 	return parts
 }
 
-// launchesFailed words a ping's count of failed launches for its line, "" for
-// none.
-func launchesFailed(n int) string {
+// countPart words one of a ping's counts for its line, "" for none: one
+// reads "1 launch failed", more "4 sessions refused".
+func countPart(n int, one, many string) string {
 	switch {
 	case n <= 0:
 		return ""
 	case n == 1:
-		return "1 launch failed"
+		return "1 " + one
 	}
-	return fmt.Sprintf("%d launches failed", n)
+	return fmt.Sprintf("%d %s", n, many)
 }

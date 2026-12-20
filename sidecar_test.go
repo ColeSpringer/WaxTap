@@ -131,9 +131,17 @@ func TestReadSidecarRefusal(t *testing.T) {
 		t.Errorf("refusal = %+v, want retry_after_seconds honoured", r)
 	}
 
+	// WaxSeal's account of a refused session nests its causes and runs to
+	// about 240 runes. The reason keeps it whole: a cut would take the end,
+	// which says what YouTube did.
+	const refusedSession = `player-context failed: session has not proved full-length streaming: YouTube refused this browser session's attestation: YouTube answered the browser's own player \"attestation required\" at 100.0s (buffered end 20.0), past the 70s preview`
+	if r := refusal(502, nil, `{"error":"`+refusedSession+`","code":"player-context-failed","retry_after_seconds":30}`); r.Reason != strings.ReplaceAll(refusedSession, `\"`, `"`) {
+		t.Errorf("reason = %q, want WaxSeal's whole account", r.Reason)
+	}
+
 	// Reason and code are rune-capped so a hostile body cannot flood a message.
-	long := strings.Repeat("x", 300)
-	longCode := strings.Repeat("c", 100)
+	long := strings.Repeat("x", sidecarReasonRunes+100)
+	longCode := strings.Repeat("c", sidecarCodeRunes+36)
 	r = refusal(500, nil, `{"error":"`+long+`","code":"`+longCode+`"}`)
 	if []rune(r.Reason)[sidecarReasonRunes] != '…' || len([]rune(r.Reason)) != sidecarReasonRunes+1 {
 		t.Errorf("reason len = %d runes, want %d plus an ellipsis", len([]rune(r.Reason)), sidecarReasonRunes)
@@ -1629,6 +1637,24 @@ func TestPingSidecar(t *testing.T) {
 			want: SidecarHealth{Probe: "tenant", Reason: "no-session", Error: "youtube refused attestation", LaunchFailures: 1},
 		},
 		{
+			// Sessions YouTube refused are counted apart from launches that
+			// failed: every launch here succeeded. Past the replacements made
+			// at once the next launch waits, as after a failed one, and the
+			// account, WaxSeal's own and whole, names the refusal that retired
+			// the last session.
+			name: "no-session behind refused sessions", status: 200,
+			body: `{"ok":false,"probe":"tenant","reason":"no-session","error":"no attested session: the last session was retired: YouTube refused this browser session's attestation: YouTube answered the browser's own player \"attestation required\" at 100.0s (buffered end 20.0), past the 70s preview","consecutive_launch_failures":0,"consecutive_attestation_refusals":4,"retry_after_seconds":15}`,
+			want: SidecarHealth{Probe: "tenant", Reason: "no-session", Error: `no attested session: the last session was retired: YouTube refused this browser session's attestation: YouTube answered the browser's own player "attestation required" at 100.0s (buffered end 20.0), past the 70s preview`, AttestationRefusals: 4, RetryAfter: 15 * time.Second},
+		},
+		{
+			// Unlike the launch count, the refused run outlives the wait and
+			// the launch of a fresh session, which counts as held only once it
+			// passes its streaming proof.
+			name: "a live session after refused sessions", status: 200,
+			body: `{"ok":true,"probe":"tenant","reason":"ok","attest":"integrity","consecutive_launch_failures":0,"consecutive_attestation_refusals":4}`,
+			want: SidecarHealth{OK: true, Probe: "tenant", Reason: "ok", AttestationRefusals: 4},
+		},
+		{
 			// A live session reports the field as 0, and a count or a wait
 			// below zero is no count and no wait.
 			name: "counts that say nothing", status: 200,
@@ -1669,6 +1695,13 @@ func TestPingSidecar(t *testing.T) {
 			name: "probe-failed beside a closed browser", status: 503,
 			body:    `{"ok":false,"probe":"tenant","reason":"probe-failed","error":"page crashed","browser_relaunched":false,"browser_idle":true}`,
 			want:    SidecarHealth{Probe: "tenant", Reason: "probe-failed", Error: "page crashed", BrowserIdle: true},
+			wantErr: &SidecarResponseError{StatusCode: 503, Code: "probe-failed", Reason: "page crashed"},
+		},
+		{
+			// Every tenant answer counts the refused run, a failed probe's too.
+			name: "probe-failed behind refused sessions", status: 503,
+			body:    `{"ok":false,"probe":"tenant","reason":"probe-failed","error":"page crashed","consecutive_launch_failures":0,"consecutive_attestation_refusals":2}`,
+			want:    SidecarHealth{Probe: "tenant", Reason: "probe-failed", Error: "page crashed", AttestationRefusals: 2},
 			wantErr: &SidecarResponseError{StatusCode: 503, Code: "probe-failed", Reason: "page crashed"},
 		},
 		{
