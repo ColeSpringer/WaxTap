@@ -298,7 +298,7 @@ func (pr *playerResponse) toVideo(videoID string) (*Video, []rawFormat, error) {
 		v.Thumbnails = append(v.Thumbnails, Thumbnail{URL: t.URL, Width: t.Width, Height: t.Height})
 	}
 	// YouTube returns thumbnails smallest-first; deliver them largest-first with a
-	// deterministic tie-break so callers can take Thumbnails[0] as the best.
+	// deterministic tie-break, so Thumbnails[0] is the largest listed rung.
 	sortThumbnailsLargestFirst(v.Thumbnails)
 
 	raw := pr.audioFormats()

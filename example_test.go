@@ -288,6 +288,20 @@ func ExampleClient_Info() {
 	fmt.Printf("%s by %s (%d formats)\n", video.Title, video.Author, len(video.Formats))
 }
 
+// Example_coverURL names a video's thumbnail as a JPEG with Video.CoverURL.
+// The ladder here is a WEB client's, whose URLs serve WebP or AVIF.
+func Example_coverURL() {
+	video := &waxtap.Video{
+		ID: "dummyVideo0",
+		Thumbnails: []waxtap.Thumbnail{
+			{URL: "https://i.ytimg.com/vi_webp/dummyVideo0/maxresdefault.webp", Width: 1920, Height: 1080},
+			{URL: "https://i.ytimg.com/vi/dummyVideo0/hqdefault.jpg?sqp=-oaymwEcCNACELwB&rs=AOn4CLdummy", Width: 336, Height: 188},
+		},
+	}
+	fmt.Println(video.CoverURL())
+	// Output: https://i.ytimg.com/vi/dummyVideo0/maxresdefault.jpg
+}
+
 // Example_errors shows the two ways to inspect a failure from Download or Info:
 // errors.Is for the sentinel category, and errors.AsType for YouTube's
 // structured detail. The re-exported error types satisfy error on their pointer

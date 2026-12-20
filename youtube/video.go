@@ -22,8 +22,11 @@ type Video struct {
 	PublishDate time.Time
 	Description string // video description
 
-	Thumbnails []Thumbnail // cover-art candidates, largest pixel area first
-	Chapters   []Chapter   // chapter markers in playback order
+	// Thumbnails is the thumbnail ladder as YouTube lists it, largest listed
+	// area first. A WEB ladder's URLs can serve WebP or AVIF;
+	// [Video.CoverURL] names the video's thumbnail as a JPEG.
+	Thumbnails []Thumbnail
+	Chapters   []Chapter // chapter markers in playback order
 
 	// Music is what the video states about the one recording it carries, or
 	// nil when it states none. An Art Track states it in its description,
@@ -116,11 +119,11 @@ func AvailabilityFromUnlisted(unlisted bool) Availability {
 	return AvailabilityPublic
 }
 
-// Thumbnail is one cover-art candidate.
+// Thumbnail is one rung of a video's thumbnail ladder, as YouTube lists it.
 type Thumbnail struct {
 	URL    string // image URL
-	Width  int    // pixel width, or 0 when unknown
-	Height int    // pixel height, or 0 when unknown
+	Width  int    // listed pixel width, or 0 when unknown
+	Height int    // listed pixel height, or 0 when unknown
 }
 
 // Chapter marks a titled section within the video.

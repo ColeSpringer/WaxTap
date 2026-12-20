@@ -150,6 +150,9 @@ a playlist or channel link without a request.
 - Availability failures (`ErrVideoUnavailable`, `ErrAgeRestricted`,
   `ErrGeoBlocked`, `ErrLiveContent`, and siblings) are typed sentinels a feed
   consumer should skip. `ErrTemporarilyUnavailable` means retry.
+- `Video.CoverURL` names a video's thumbnail as a JPEG, with no request.
+  `Video.Thumbnails` lists YouTube's own URLs, and a WEB client's can serve
+  WebP or AVIF.
 
 The [package documentation](https://pkg.go.dev/github.com/colespringer/waxtap/v3)
 has the full error taxonomy, and [`example_test.go`](example_test.go) has

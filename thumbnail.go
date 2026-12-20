@@ -6,13 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"slices"
-	"strings"
 
 	"github.com/colespringer/waxtap/v3/internal/coverart"
 	"github.com/colespringer/waxtap/v3/internal/httpx"
 	"github.com/colespringer/waxtap/v3/internal/iox"
+	"github.com/colespringer/waxtap/v3/internal/ytimg"
 	"github.com/colespringer/waxtap/v3/youtube"
 )
 
@@ -20,24 +19,24 @@ import (
 // under this; the cap guards against a hostile or mistaken response.
 const maxThumbnailBytes = 16 << 20
 
-// maxThumbnailAttempts caps the candidate walk at four requests, enough for
-// every standard rung a short ladder is probed for. The last of them exists for
-// every video. The whole pass is best-effort and runs with the audio already on
+// maxThumbnailAttempts caps the candidate walk at five requests: a probe for
+// every standard rung a short ladder lacks, then the best rung it lists, which
+// exists. The whole pass is best-effort and runs with the audio already on
 // disk, so a miss costs a request, never the download.
-const maxThumbnailAttempts = 4
+const maxThumbnailAttempts = 5
 
-// standardRungs are the renders i.ytimg.com keeps under fixed names, best
-// first, with the pixel area each is served at. hq720 exists for some videos
-// that never got a maxres render, sddefault for most videos, and hqdefault for
-// all of them.
+// standardRungs are the renders i.ytimg.com keeps of each picture, best first,
+// with the pixel area each is served at. hq720 exists for some videos that
+// never got a maxres render, sddefault for most videos, and hqdefault for all
+// of them, though a few early uploads keep it at 130x97.
 var standardRungs = []struct {
-	name string
+	size ytimg.Size
 	area int
 }{
-	{"maxresdefault", 1280 * 720},
-	{"hq720", 1280 * 720},
-	{"sddefault", 640 * 480},
-	{"hqdefault", 480 * 360},
+	{ytimg.Size{Name: "maxresdefault", Stem: "maxres"}, 1280 * 720},
+	{ytimg.Size{Name: "hq720", Stem: "hq720_"}, 1280 * 720},
+	{ytimg.Size{Name: "sddefault", Stem: "sd"}, 640 * 480},
+	{ytimg.Size{Name: "hqdefault", Stem: "hq"}, 480 * 360},
 }
 
 // placeholderArea is the pixel area of the grey 120x90 image i.ytimg.com
@@ -53,7 +52,8 @@ type coverCandidate struct {
 	// missing rung does not always 404: i.ytimg.com also answers 200 with the
 	// grey placeholder, so a probe's response is only accepted when its header
 	// dimensions beat minArea: the best listed area, which the probe was issued
-	// to beat, or the placeholder's, whichever is larger.
+	// to beat, or the placeholder's, whichever is larger. A real render can miss
+	// it too: a few early uploads keep hqdefault at 130x97.
 	probe   bool
 	minArea int
 }
@@ -146,21 +146,23 @@ func (c *Client) coverPicture(ctx context.Context, v *youtube.Video, mode CoverA
 // returning. Truncating to maxThumbnailAttempts keeps the probes and then the
 // listed rungs that fit, so that ordering is what keeps the best of them, and
 // re-sorting here would only repeat work the field's contract already
-// guarantees. A ladder short of hqdefault gets four probes and no listed rung,
-// which loses nothing: every video has hqdefault, and it beats every rung that
-// ladder lists.
+// guarantees. The cap leaves room for the best listed rung after all four
+// probes: hqdefault beats every rung a ladder short of it lists, except on a
+// few early uploads that keep it at 130x97.
 func thumbnailCandidates(v *youtube.Video) []coverCandidate {
 	best := bestListedArea(v.Thumbnails)
 	out := probeRungs(v, best)
 	for _, t := range v.Thumbnails {
 		u := t.URL
-		if id, name := ytimgRung(u); id != "" {
-			u = rungURL(id, name)
+		if r, ok := ytimg.Parse(u); ok {
+			u = r.URL()
 		}
-		// A probe can name a URL the ladder also lists, when a rung declares a size
-		// smaller than the endpoint it points at, and a WEB ladder lists one rung
-		// at four signed sizes. A repeat would spend an attempt to learn nothing.
-		if containsURL(out, u) {
+		// A probe can name a rung the ladder lists, when the ladder declares it
+		// smaller than it is: WEB lists hqdefault only at resized sizes. The
+		// ladder proves the rung exists, so it is taken at any size, and a
+		// repeat would spend an attempt to learn nothing.
+		if i := slices.IndexFunc(out, func(c coverCandidate) bool { return c.url == u }); i >= 0 {
+			out[i].probe = false
 			continue
 		}
 		out = append(out, coverCandidate{url: u})
@@ -171,12 +173,6 @@ func thumbnailCandidates(v *youtube.Video) []coverCandidate {
 	return out
 }
 
-// containsURL reports whether cs already names url. A linear scan beats a set for
-// a list this short, capped at maxThumbnailAttempts plus the probes.
-func containsURL(cs []coverCandidate, url string) bool {
-	return slices.ContainsFunc(cs, func(c coverCandidate) bool { return c.url == url })
-}
-
 // probeRungs returns probes for the standard rungs that beat the best listed
 // area, so a ladder short of them still reaches the best render the video has.
 // hq720 costs nothing when maxres lands, because it is only reached on the 404.
@@ -185,8 +181,8 @@ func containsURL(cs []coverCandidate, url string) bool {
 // record of what YouTube reported, and a library caller iterating it must not
 // receive a URL WaxTap guessed.
 func probeRungs(v *youtube.Video, listedArea int) []coverCandidate {
-	id := coverVideoID(v)
-	if id == "" {
+	pic, ok := probeFrom(v)
+	if !ok {
 		return nil
 	}
 	var out []coverCandidate
@@ -195,7 +191,7 @@ func probeRungs(v *youtube.Video, listedArea int) []coverCandidate {
 			break
 		}
 		out = append(out, coverCandidate{
-			url:     rungURL(id, r.name),
+			url:     pic.At(r.size).URL(),
 			probe:   true,
 			minArea: max(listedArea, placeholderArea),
 		})
@@ -203,8 +199,10 @@ func probeRungs(v *youtube.Video, listedArea int) []coverCandidate {
 	return out
 }
 
-// coverVideoID returns the ID to build probe URLs from: the one a ytimg URL in
-// the ladder already carries, else the video's own ID.
+// probeFrom returns a rung of the picture to probe for: the ladder's first
+// i.ytimg.com rung, else the video's thumbnail by its own ID. Probes keep its
+// frame, since a Short that lists frame 2 can keep a different picture under
+// the default names.
 //
 // Falling back to v.ID matters most where the probe is most valuable: an empty
 // ladder otherwise yields "the video carries no thumbnail" and a guessed
@@ -213,61 +211,16 @@ func probeRungs(v *youtube.Video, listedArea int) []coverCandidate {
 // foreign ladder" worry only applies to a caller-fabricated Video, which cannot
 // reach here, since the embed pass is called only from the YouTube source with
 // its own extracted video.
-func coverVideoID(v *youtube.Video) string {
+func probeFrom(v *youtube.Video) (ytimg.Rung, bool) {
 	for _, t := range v.Thumbnails {
-		if id, _ := ytimgRung(t.URL); id != "" {
-			return id
+		if r, ok := ytimg.Parse(t.URL); ok {
+			return r, true
 		}
 	}
-	if looksLikeVideoID(v.ID) {
-		return v.ID
+	if ytimg.IsVideoID(v.ID) {
+		return ytimg.Rung{ID: v.ID}, true
 	}
-	return ""
-}
-
-// ytimgRung splits an i.ytimg.com thumbnail URL into its video ID and rung name
-// ("maxresdefault", "hq720_2"), or returns two empty strings. Both the /vi/
-// and /vi_webp/ families are accepted, whatever the extension and query.
-func ytimgRung(raw string) (id, name string) {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return "", ""
-	}
-	host := strings.ToLower(u.Hostname())
-	if host != "ytimg.com" && !strings.HasSuffix(host, ".ytimg.com") {
-		return "", ""
-	}
-	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
-	if len(parts) != 3 || (parts[0] != "vi" && parts[0] != "vi_webp") || !looksLikeVideoID(parts[1]) {
-		return "", ""
-	}
-	name, _, _ = strings.Cut(parts[2], ".")
-	if name == "" {
-		return "", ""
-	}
-	return parts[1], name
-}
-
-// rungURL returns a rung's plain JPEG: the /vi/ family, with no signed resize
-// query, which i.ytimg.com serves as a JPEG for every rung.
-func rungURL(id, name string) string {
-	return "https://i.ytimg.com/vi/" + id + "/" + name + ".jpg"
-}
-
-// looksLikeVideoID reports whether s is shaped like a YouTube video ID: exactly
-// 11 characters from the base64url alphabet.
-func looksLikeVideoID(s string) bool {
-	if len(s) != 11 {
-		return false
-	}
-	for _, r := range s {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
-		default:
-			return false
-		}
-	}
-	return true
+	return ytimg.Rung{}, false
 }
 
 // bestListedArea returns the largest pixel area YouTube listed, or 0 for an

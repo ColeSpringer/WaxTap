@@ -116,7 +116,7 @@ func (c *Client) ExtractWebContext(ctx context.Context, videoID string) (*Extrac
 }
 
 // orderContextThumbnails delivers a context's ladder largest-first, so
-// Thumbnails[0] is the best rung here as it is on every other path.
+// Thumbnails[0] is the largest listed rung here as it is on every other path.
 //
 // A provider may send rungs with no width or height (the contract calls both
 // optional). Sorting those by area would make every key zero and fall through to
