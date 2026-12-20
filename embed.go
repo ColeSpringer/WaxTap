@@ -155,8 +155,8 @@ func (c *Client) doEmbed(ctx context.Context, path, targetExt string, v *youtube
 				skipReason = "could not embed cover art: " + ferr.Error()
 			}
 		default:
-			// MIME is left empty: AddPicture sniffs the bytes authoritatively, so a
-			// JPEG/PNG/WebP thumbnail is stored under the MIME its bytes actually are.
+			// MIME is left empty: AddPicture sniffs the bytes authoritatively, so the
+			// JPEG or PNG the walk took is stored under the MIME its bytes actually are.
 			ed.AddPicture(waxlabel.Picture{Type: waxlabel.PicFrontCover, Data: img})
 			changed = true
 			// The picture landed but not in the shape asked for. No collision risk

@@ -3,7 +3,6 @@ package coverart
 import (
 	"bytes"
 	"encoding/binary"
-	"errors"
 	"hash/crc32"
 	"image"
 	"image/color"
@@ -202,10 +201,6 @@ func TestSquareReturnsInputOnFailure(t *testing.T) {
 		data []byte
 	}{
 		{"not an image", []byte("this is not an image at all, not even close")},
-		// WebP reaches here through waxlabel.IsRecognizedImage but the stdlib
-		// cannot decode it. Degrading to the original bytes is the whole point of
-		// the never-nil contract, and is why there is no x/image dependency.
-		{"webp header", append([]byte("RIFF"), append([]byte{0x20, 0, 0, 0}, []byte("WEBP")...)...)},
 		// A tiny header can declare an enormous image. The size guard must reject
 		// it before anything is allocated.
 		{"oversized header", pngHeader(30000, 30000)},
@@ -220,13 +215,6 @@ func TestSquareReturnsInputOnFailure(t *testing.T) {
 				t.Error("a failed shape must return the input bytes, never nil")
 			}
 		})
-	}
-}
-
-func TestSquareWebPReportsAFormatError(t *testing.T) {
-	webp := append([]byte("RIFF"), append([]byte{0x20, 0, 0, 0}, []byte("WEBP")...)...)
-	if _, err := Square(webp); !errors.Is(err, image.ErrFormat) {
-		t.Errorf("Square(webp) = %v, want an image.ErrFormat", err)
 	}
 }
 

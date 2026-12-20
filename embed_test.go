@@ -47,8 +47,7 @@ func coverServer(t *testing.T, body []byte) (*Client, *youtube.Video) {
 	return c, v
 }
 
-// webpBytes is a RIFF/WEBP header. waxlabel.IsRecognizedImage accepts it, so it
-// reaches the square step, where the stdlib cannot decode it.
+// webpBytes is a RIFF/WEBP header, how i.ytimg.com's WebP answers open.
 var webpBytes = append([]byte("RIFF"), append([]byte{0x20, 0, 0, 0}, []byte("WEBP")...)...)
 
 func TestCoverPictureFrameIsByteIdentical(t *testing.T) {
@@ -66,32 +65,49 @@ func TestCoverPictureFrameIsByteIdentical(t *testing.T) {
 	}
 }
 
-func TestCoverPictureDegradesOnAnUndecodableImage(t *testing.T) {
-	c, v := coverServer(t, webpBytes)
-
-	img, note, err := c.coverPicture(context.Background(), v, CoverArtSquare)
-	if err != nil {
-		t.Fatalf("an unshapeable picture is still worth embedding: %v", err)
+// A WEB ladder's own rungs answer WebP or AVIF, which an MP4 cannot label:
+// WaxLabel refused the whole edit, so an .m4a lost its tags with its cover.
+// Each rung's plain JPEG gives it both, squared.
+func TestDoEmbedTagsAnM4AFromAWEBLadder(t *testing.T) {
+	ctx := context.Background()
+	art := mediatest.JPEGBytes(mediatest.ArtTrackCover(1280, 720, 720, color.RGBA{A: 255}), 90)
+	rungs := webLadder(testVideoID, true)
+	rt := &coverRoundTrip{bodies: map[string]coverResponse{
+		rungs[0].URL: {body: webpBytes},
+		"https://i.ytimg.com/vi/" + testVideoID + "/maxresdefault.jpg": {body: art},
+	}}
+	for _, r := range rungs[1:] {
+		rt.bodies[r.URL] = coverResponse{body: avifBytes}
 	}
-	if !bytes.Equal(img, webpBytes) {
-		t.Error("a failed shape must fall back to the fetched bytes")
-	}
-	if note == "" {
-		t.Error("a degraded shape must be reported, never silent")
-	}
-}
+	c := newCoverClient(t, rt)
+	v := &youtube.Video{ID: testVideoID, Title: "Night Drive", Author: "Small Artist - Topic", Thumbnails: rungs}
+	path := encodeFixture(t, c, t.TempDir(), "m4a", media.CodecAAC)
 
-func TestDoEmbedReportsAnUnshapeablePicture(t *testing.T) {
-	c, v := coverServer(t, webpBytes)
-	path := writeWAVFixture(t)
-
-	_, skip, err := c.doEmbed(context.Background(), path, "wav", v,
-		embedOptions{thumbnail: true, coverArt: CoverArtSquare})
+	_, skip, err := c.doEmbed(ctx, path, "m4a", v,
+		embedOptions{thumbnail: true, metadata: true, coverArt: CoverArtSquare})
 	if err != nil {
 		t.Fatalf("doEmbed: %v", err)
 	}
-	if skip == "" || !strings.Contains(skip, "unshaped") {
-		t.Errorf("skipReason = %q, want a report that the picture went in unshaped", skip)
+	if skip != "" {
+		t.Errorf("skipReason = %q, want none", skip)
+	}
+
+	doc, err := waxlabel.ParseFile(ctx, path)
+	if err != nil {
+		t.Fatalf("parse tagged file: %v", err)
+	}
+	if got, _ := doc.Get(tag.Title); len(got) != 1 || got[0] != "Night Drive" {
+		t.Errorf("TITLE = %q, want the video's title", got)
+	}
+	pics := doc.Pictures()
+	if len(pics) != 1 {
+		t.Fatalf("pictures = %d, want the cover", len(pics))
+	}
+	if pics[0].MIME != "image/jpeg" {
+		t.Errorf("cover MIME = %q, want image/jpeg", pics[0].MIME)
+	}
+	if w, h, derr := coverart.Dimensions(pics[0].Data); derr != nil || w != h {
+		t.Errorf("cover = %dx%d (%v), want a square", w, h, derr)
 	}
 }
 

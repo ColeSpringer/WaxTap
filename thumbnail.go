@@ -1,6 +1,7 @@
 package waxtap
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -8,8 +9,6 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-
-	"github.com/colespringer/waxlabel"
 
 	"github.com/colespringer/waxtap/v3/internal/coverart"
 	"github.com/colespringer/waxtap/v3/internal/httpx"
@@ -21,42 +20,40 @@ import (
 // under this; the cap guards against a hostile or mistaken response.
 const maxThumbnailBytes = 16 << 20
 
-// maxThumbnailAttempts caps the candidate walk at two synthesized probes plus
-// two listed rungs. The whole pass is best-effort and runs with the audio already
-// on disk, so a miss costs a request, never the download.
+// maxThumbnailAttempts caps the candidate walk at four requests, enough for
+// every standard rung a short ladder is probed for. The last of them exists for
+// every video. The whole pass is best-effort and runs with the audio already on
+// disk, so a miss costs a request, never the download.
 const maxThumbnailAttempts = 4
 
-// highResArea is the pixel area of the deterministic 1280x720 endpoints. A ladder
-// that already reaches it is not worth probing.
-const highResArea = 1280 * 720
+// standardRungs are the renders i.ytimg.com keeps under fixed names, best
+// first, with the pixel area each is served at. hq720 exists for some videos
+// that never got a maxres render, sddefault for most videos, and hqdefault for
+// all of them.
+var standardRungs = []struct {
+	name string
+	area int
+}{
+	{"maxresdefault", 1280 * 720},
+	{"hq720", 1280 * 720},
+	{"sddefault", 640 * 480},
+	{"hqdefault", 480 * 360},
+}
 
-// minProbeArea floors what a probe's response must beat. Without it the
-// placeholder guard goes inert exactly where the probes are pure guesses: an
-// empty ladder makes the best listed area 0, and every image beats 0.
-//
-// That is a live path, not a hypothetical. A WEB player-context extraction carries
-// the ladder only when the provider sends one; a provider that omits it (an older
-// WaxSeal, a non-WaxSeal sidecar) still yields a Video with an ID, title, author,
-// duration, and formats and no Thumbnails at all, and the full-metadata watch-page
-// pass backfills the publish date, chapters, and availability but never the
-// ladder. Before the probes existed that path reported "the video carries no
-// thumbnail" and embedded nothing, which beats embedding a grey tile.
-//
-// 640x480 is the sddefault rung, the smallest image worth replacing a ladder
-// with. It clears the 120x90 placeholder by a wide margin and sits far under a
-// real render, including the 1278x720 some videos carry instead of a full 1280.
-const minProbeArea = 640 * 480
+// placeholderArea is the pixel area of the grey 120x90 image i.ytimg.com
+// serves for a rung a video lacks. A probe must beat it even on an empty
+// ladder, whose best listed area is 0: a player context from a provider that
+// sends no ladder still yields a Video with an ID to probe from.
+const placeholderArea = 120 * 90
 
 // coverCandidate is one cover-art URL to try.
 type coverCandidate struct {
 	url string
 	// probe marks a URL WaxTap synthesized rather than one YouTube listed. A
-	// missing high-resolution rung does not always 404: i.ytimg.com also answers
-	// 200 with a small grey placeholder, so a probe's response is only accepted
-	// when its header dimensions beat minArea, the area of the best entry the
-	// ladder actually listed. That is the exact reason the probe was issued, and
-	// it catches the placeholder (10,800 pixels against sddefault's 307,200)
-	// without a magic minimum width.
+	// missing rung does not always 404: i.ytimg.com also answers 200 with the
+	// grey placeholder, so a probe's response is only accepted when its header
+	// dimensions beat minArea: the best listed area, which the probe was issued
+	// to beat, or the placeholder's, whichever is larger.
 	probe   bool
 	minArea int
 }
@@ -95,8 +92,10 @@ func (c *Client) coverPicture(ctx context.Context, v *youtube.Video, mode CoverA
 			}
 			continue
 		}
-		if !waxlabel.IsRecognizedImage(data) {
-			lastErr = fmt.Errorf("%s: not a recognized image format", cand.url)
+		// Anything else is a miss: the shaper reads no other format, and WaxLabel
+		// refuses a WebP or AVIF cover in an MP4, tags and all.
+		if !isJPEGOrPNG(data) {
+			lastErr = fmt.Errorf("%s: not a JPEG or PNG", cand.url)
 			continue
 		}
 		if cand.probe {
@@ -135,32 +134,36 @@ func (c *Client) coverPicture(ctx context.Context, v *youtube.Video, mode CoverA
 	return img, note, nil
 }
 
-// thumbnailCandidates returns the cover-art URLs to try, best first: the
-// synthesized high-resolution probes (when the listed ladder falls short of
-// them) followed by the ladder itself.
+// thumbnailCandidates returns the cover-art URLs to try, best first: probes for
+// the standard rungs the listed ladder falls short of, then the ladder itself.
+//
+// A listed i.ytimg.com rung is asked for as its plain JPEG, the same picture: a
+// WEB ladder lists a /vi_webp/ render and signed resizes, which i.ytimg.com
+// answers as WebP or AVIF whatever the request accepts.
 //
 // The ladder is taken in slice order, which is largest-area-first: extraction is
 // the only thing that ever fills Video.Thumbnails and it sorts in place before
-// returning. That ordering is what makes truncating to maxThumbnailAttempts keep
-// the best rungs rather than an arbitrary two, so re-sorting here would only
-// repeat work the field's contract already guarantees.
+// returning. Truncating to maxThumbnailAttempts keeps the probes and then the
+// listed rungs that fit, so that ordering is what keeps the best of them, and
+// re-sorting here would only repeat work the field's contract already
+// guarantees. A ladder short of hqdefault gets four probes and no listed rung,
+// which loses nothing: every video has hqdefault, and it beats every rung that
+// ladder lists.
 func thumbnailCandidates(v *youtube.Video) []coverCandidate {
 	best := bestListedArea(v.Thumbnails)
-	var out []coverCandidate
-	// A ladder that already reaches 1280x720 pays nothing. Listed area rather than
-	// literal dimensions, so this is the same predicate as the placeholder guard.
-	if best < highResArea {
-		out = upgradeToHighRes(v, best)
-	}
+	out := probeRungs(v, best)
 	for _, t := range v.Thumbnails {
+		u := t.URL
+		if id, name := ytimgRung(u); id != "" {
+			u = rungURL(id, name)
+		}
 		// A probe can name a URL the ladder also lists, when a rung declares a size
-		// smaller than the endpoint it points at. Both would then answer the same
-		// way, so the repeat would spend an attempt to learn nothing. The ladder's
-		// own contents are YouTube's to change, unlike the ordering above.
-		if containsURL(out, t.URL) {
+		// smaller than the endpoint it points at, and a WEB ladder lists one rung
+		// at four signed sizes. A repeat would spend an attempt to learn nothing.
+		if containsURL(out, u) {
 			continue
 		}
-		out = append(out, coverCandidate{url: t.URL})
+		out = append(out, coverCandidate{url: u})
 	}
 	if len(out) > maxThumbnailAttempts {
 		out = out[:maxThumbnailAttempts]
@@ -174,28 +177,27 @@ func containsURL(cs []coverCandidate, url string) bool {
 	return slices.ContainsFunc(cs, func(c coverCandidate) bool { return c.url == url })
 }
 
-// upgradeToHighRes returns the deterministic 1280x720 endpoints for v.
-//
-// hq720 exists for sources that never got a maxres render and costs nothing when
-// maxres lands, because it is only reached on the 404. Two probes plus the best
-// listed rung is a better spend of the attempt budget than two listed rungs that
-// differ by a factor of two.
+// probeRungs returns probes for the standard rungs that beat the best listed
+// area, so a ladder short of them still reaches the best render the video has.
+// hq720 costs nothing when maxres lands, because it is only reached on the 404.
 //
 // The probes deliberately do not go into Video.Thumbnails: that field is the
 // record of what YouTube reported, and a library caller iterating it must not
 // receive a URL WaxTap guessed.
-func upgradeToHighRes(v *youtube.Video, listedArea int) []coverCandidate {
+func probeRungs(v *youtube.Video, listedArea int) []coverCandidate {
 	id := coverVideoID(v)
 	if id == "" {
 		return nil
 	}
-	out := make([]coverCandidate, 0, 2)
-	for _, name := range []string{"maxresdefault.jpg", "hq720.jpg"} {
+	var out []coverCandidate
+	for _, r := range standardRungs {
+		if r.area <= listedArea {
+			break
+		}
 		out = append(out, coverCandidate{
-			url:   "https://i.ytimg.com/vi/" + id + "/" + name,
-			probe: true,
-			// Floored, so an empty ladder does not reduce the guard to "beat zero".
-			minArea: max(listedArea, minProbeArea),
+			url:     rungURL(id, r.name),
+			probe:   true,
+			minArea: max(listedArea, placeholderArea),
 		})
 	}
 	return out
@@ -206,13 +208,14 @@ func upgradeToHighRes(v *youtube.Video, listedArea int) []coverCandidate {
 //
 // Falling back to v.ID matters most where the probe is most valuable: an empty
 // ladder otherwise yields "the video carries no thumbnail" and a guessed
-// maxresdefault is pure upside. The context path fills the ladder when its
-// provider sends one, so this covers the providers that do not. The "do not guess for a foreign ladder" worry
-// only applies to a caller-fabricated Video, which cannot reach here, since the
-// embed pass is called only from the YouTube source with its own extracted video.
+// rung is pure upside. The context path fills the ladder when its provider
+// sends one, so this covers the providers that do not. The "do not guess for a
+// foreign ladder" worry only applies to a caller-fabricated Video, which cannot
+// reach here, since the embed pass is called only from the YouTube source with
+// its own extracted video.
 func coverVideoID(v *youtube.Video) string {
 	for _, t := range v.Thumbnails {
-		if id := ytimgVideoID(t.URL); id != "" {
+		if id, _ := ytimgRung(t.URL); id != "" {
 			return id
 		}
 	}
@@ -222,28 +225,33 @@ func coverVideoID(v *youtube.Video) string {
 	return ""
 }
 
-// ytimgVideoID extracts the video ID from an i.ytimg.com thumbnail URL, or
-// returns "". Both the /vi/ and /vi_webp/ families are accepted; the caller
-// rebuilds a plain /vi/ JPEG URL, which normalizes the family and drops the
-// query (sqp and rs resize directives are signed for the size they were issued
-// at, so they cannot be carried onto a different rung).
-func ytimgVideoID(raw string) string {
+// ytimgRung splits an i.ytimg.com thumbnail URL into its video ID and rung name
+// ("maxresdefault", "hq720_2"), or returns two empty strings. Both the /vi/
+// and /vi_webp/ families are accepted, whatever the extension and query.
+func ytimgRung(raw string) (id, name string) {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return ""
+		return "", ""
 	}
 	host := strings.ToLower(u.Hostname())
 	if host != "ytimg.com" && !strings.HasSuffix(host, ".ytimg.com") {
-		return ""
+		return "", ""
 	}
 	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
-	if len(parts) < 2 || (parts[0] != "vi" && parts[0] != "vi_webp") {
-		return ""
+	if len(parts) != 3 || (parts[0] != "vi" && parts[0] != "vi_webp") || !looksLikeVideoID(parts[1]) {
+		return "", ""
 	}
-	if !looksLikeVideoID(parts[1]) {
-		return ""
+	name, _, _ = strings.Cut(parts[2], ".")
+	if name == "" {
+		return "", ""
 	}
-	return parts[1]
+	return parts[1], name
+}
+
+// rungURL returns a rung's plain JPEG: the /vi/ family, with no signed resize
+// query, which i.ytimg.com serves as a JPEG for every rung.
+func rungURL(id, name string) string {
+	return "https://i.ytimg.com/vi/" + id + "/" + name + ".jpg"
 }
 
 // looksLikeVideoID reports whether s is shaped like a YouTube video ID: exactly
@@ -274,8 +282,13 @@ func bestListedArea(ts []youtube.Thumbnail) int {
 	return best
 }
 
+// isJPEGOrPNG reports whether data opens with a JPEG or a PNG signature.
+func isJPEGOrPNG(data []byte) bool {
+	return bytes.HasPrefix(data, []byte{0xFF, 0xD8, 0xFF}) || bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n"))
+}
+
 // coverDims renders an image's pixel size for a log line, or "unknown" for bytes
-// the stdlib cannot read a header from (a WebP thumbnail, most likely).
+// the stdlib cannot read a header from.
 func coverDims(data []byte) string {
 	w, h, err := coverart.Dimensions(data)
 	if err != nil {

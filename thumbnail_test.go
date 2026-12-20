@@ -1,11 +1,14 @@
 package waxtap
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"image/color"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -66,6 +69,29 @@ func newCoverClient(t *testing.T, rt *coverRoundTrip) *Client {
 // coverJPEG returns encoded bytes of the given size, as the CDN would serve.
 func coverJPEG(w, h int) []byte {
 	return mediatest.JPEGBytes(mediatest.SolidCover(w, h, color.RGBA{R: 128, G: 128, B: 128, A: 255}), 80)
+}
+
+// avifBytes opens an AVIF the way i.ytimg.com's do: an ftyp box branded avif.
+var avifBytes = []byte("\x00\x00\x00\x20ftypavif\x00\x00\x00\x00avifmif1miafMA1B")
+
+// webLadder is the ladder a WEB player response lists, as the WEB client, the
+// watch page, and a WaxSeal player context deliver it: signed hqdefault
+// resizes, which i.ytimg.com answers as WebP or AVIF whatever the request
+// accepts, led for a video with a maxres render by that render under
+// /vi_webp/, listed at 1920x1080 though it is 1280x720.
+func webLadder(id string, maxres bool) []youtube.Thumbnail {
+	var out []youtube.Thumbnail
+	if maxres {
+		out = append(out, youtube.Thumbnail{URL: "https://i.ytimg.com/vi_webp/" + id + "/maxresdefault.webp", Width: 1920, Height: 1080})
+	}
+	for _, s := range [][2]int{{336, 188}, {246, 138}, {196, 110}, {168, 94}} {
+		out = append(out, youtube.Thumbnail{
+			URL:    fmt.Sprintf("https://i.ytimg.com/vi/%s/hqdefault.jpg?sqp=-oaymwE%dx%d&rs=AOn4CLsigned", id, s[0], s[1]),
+			Width:  s[0],
+			Height: s[1],
+		})
+	}
+	return out
 }
 
 func ladder(id string, sizes ...[2]int) []youtube.Thumbnail {
@@ -145,18 +171,38 @@ func TestThumbnailCandidatesDropARepeatedURL(t *testing.T) {
 	})
 }
 
-func TestThumbnailCandidatesRewriteTheLadderURL(t *testing.T) {
-	// A signed sqp/rs query is issued for one size and cannot be carried onto
-	// another rung, and the /vi_webp/ family has to normalize onto /vi/ so the
-	// probe is decodable.
-	v := &youtube.Video{ID: "notTheOne0", Thumbnails: []youtube.Thumbnail{{
-		URL:    "https://i9.ytimg.com/vi_webp/realVideoID/sddefault.webp?sqp=-oaymwE&rs=AOn4CLDsigned",
-		Width:  640,
-		Height: 480,
-	}}}
+func TestThumbnailCandidatesTakeEachRungAsAPlainJPEG(t *testing.T) {
+	// A WEB ladder's own URLs answer WebP or AVIF. The plain JPEG of each rung
+	// is the same picture, and the four resizes are one rung.
+	v := &youtube.Video{ID: testVideoID, Thumbnails: webLadder(testVideoID, true)}
 	got := thumbnailCandidates(v)
-	if len(got) == 0 || got[0].url != "https://i.ytimg.com/vi/realVideoID/maxresdefault.jpg" {
-		t.Fatalf("first candidate = %v, want the ladder's own ID on a plain /vi/ JPEG URL", got)
+	assertCandidateURLs(t, got, []string{
+		"https://i.ytimg.com/vi/" + testVideoID + "/maxresdefault.jpg",
+		"https://i.ytimg.com/vi/" + testVideoID + "/hqdefault.jpg",
+	})
+	for i, c := range got {
+		if c.probe {
+			t.Errorf("candidate %d is a probe, want the listed rung", i)
+		}
+	}
+}
+
+func TestThumbnailCandidatesProbeDownToHQDefault(t *testing.T) {
+	for name, rungs := range map[string][]youtube.Thumbnail{
+		// A WEB ladder for a video with no maxres render tops out at a 336x188 resize.
+		"web": webLadder(testVideoID, false),
+		// VISIONOS lists only mqdefault for one.
+		"visionos": ladder(testVideoID, [2]int{320, 180}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := thumbnailCandidates(&youtube.Video{ID: testVideoID, Thumbnails: rungs})
+			assertCandidateURLs(t, got, []string{
+				"https://i.ytimg.com/vi/" + testVideoID + "/maxresdefault.jpg",
+				"https://i.ytimg.com/vi/" + testVideoID + "/hq720.jpg",
+				"https://i.ytimg.com/vi/" + testVideoID + "/sddefault.jpg",
+				"https://i.ytimg.com/vi/" + testVideoID + "/hqdefault.jpg",
+			})
+		})
 	}
 }
 
@@ -168,6 +214,8 @@ func TestThumbnailCandidatesFallBackToTheVideoID(t *testing.T) {
 	assertCandidateURLs(t, got, []string{
 		"https://i.ytimg.com/vi/" + testVideoID + "/maxresdefault.jpg",
 		"https://i.ytimg.com/vi/" + testVideoID + "/hq720.jpg",
+		"https://i.ytimg.com/vi/" + testVideoID + "/sddefault.jpg",
+		"https://i.ytimg.com/vi/" + testVideoID + "/hqdefault.jpg",
 	})
 
 	// A Video with neither a ytimg ladder nor an ID-shaped ID has nothing to
@@ -286,15 +334,14 @@ func TestCoverPictureDiscardsThePlaceholder(t *testing.T) {
 }
 
 func TestCoverPictureDiscardsThePlaceholderWithNoLadder(t *testing.T) {
-	// The WEB player-context path extracts a Video with no Thumbnails at all, so
-	// the probes there are guesses with nothing to compare against. A guard keyed
-	// only to the best listed area would be "beat zero" and would embed the grey
-	// placeholder as front cover art, which is worse than the pre-probe behavior
-	// of embedding nothing.
-	rt := &coverRoundTrip{bodies: map[string]coverResponse{
-		"https://i.ytimg.com/vi/" + testVideoID + "/maxresdefault.jpg": {body: coverJPEG(120, 90)},
-		"https://i.ytimg.com/vi/" + testVideoID + "/hq720.jpg":         {body: coverJPEG(120, 90)},
-	}}
+	// A player-context provider that sends no ladder leaves every probe a guess
+	// with nothing to compare against. A guard keyed only to the best listed area
+	// would be "beat zero" and would embed the grey placeholder as front cover
+	// art, which is worse than embedding nothing.
+	rt := &coverRoundTrip{bodies: map[string]coverResponse{}}
+	for _, name := range []string{"maxresdefault", "hq720", "sddefault", "hqdefault"} {
+		rt.bodies["https://i.ytimg.com/vi/"+testVideoID+"/"+name+".jpg"] = coverResponse{body: coverJPEG(120, 90)}
+	}
 	c := newCoverClient(t, rt)
 
 	if _, _, err := c.coverPicture(context.Background(), &youtube.Video{ID: testVideoID}, CoverArtFrame); err == nil {
@@ -317,6 +364,82 @@ func TestCoverPictureAcceptsARealRenderWithNoLadder(t *testing.T) {
 	}
 	if len(img) != len(real) {
 		t.Errorf("got %d bytes, want the probed render (%d)", len(img), len(real))
+	}
+}
+
+func TestCoverPictureTakesSDDefaultOverTheResizes(t *testing.T) {
+	// A WEB ladder for a video with no maxres render lists only resizes that
+	// answer AVIF. The walk takes the plain sddefault JPEG and never asks for one.
+	sd := coverJPEG(640, 480)
+	rt := &coverRoundTrip{bodies: map[string]coverResponse{
+		"https://i.ytimg.com/vi/" + testVideoID + "/sddefault.jpg": {body: sd},
+		"https://i.ytimg.com/vi/" + testVideoID + "/hqdefault.jpg": {body: coverJPEG(480, 360)},
+	}}
+	for _, r := range webLadder(testVideoID, false) {
+		rt.bodies[r.URL] = coverResponse{body: avifBytes}
+	}
+	c := newCoverClient(t, rt)
+	v := &youtube.Video{ID: testVideoID, Thumbnails: webLadder(testVideoID, false)}
+
+	img, note, err := c.coverPicture(context.Background(), v, CoverArtFrame)
+	if err != nil || note != "" {
+		t.Fatalf("coverPicture = %v, %q; want no error and no note", err, note)
+	}
+	if !bytes.Equal(img, sd) {
+		t.Errorf("got %d bytes, want the sddefault JPEG (%d)", len(img), len(sd))
+	}
+	want := []string{
+		"https://i.ytimg.com/vi/" + testVideoID + "/maxresdefault.jpg",
+		"https://i.ytimg.com/vi/" + testVideoID + "/hq720.jpg",
+		"https://i.ytimg.com/vi/" + testVideoID + "/sddefault.jpg",
+	}
+	if !slices.Equal(rt.seen, want) {
+		t.Errorf("requests = %v, want %v", rt.seen, want)
+	}
+}
+
+func TestCoverPictureFallsToHQDefault(t *testing.T) {
+	// VISIONOS lists only mqdefault for a video with no sddefault either.
+	// hqdefault, which every video has, still beats it.
+	hq := coverJPEG(480, 360)
+	rt := &coverRoundTrip{bodies: map[string]coverResponse{
+		"https://i.ytimg.com/vi/" + testVideoID + "/hqdefault.jpg": {body: hq},
+		"https://i.ytimg.com/vi/" + testVideoID + "/mqdefault.jpg": {body: coverJPEG(320, 180)},
+	}}
+	c := newCoverClient(t, rt)
+	v := &youtube.Video{ID: testVideoID, Thumbnails: ladder(testVideoID, [2]int{320, 180})}
+
+	img, _, err := c.coverPicture(context.Background(), v, CoverArtFrame)
+	if err != nil {
+		t.Fatalf("coverPicture: %v", err)
+	}
+	if !bytes.Equal(img, hq) {
+		t.Errorf("got %d bytes, want the hqdefault JPEG (%d)", len(img), len(hq))
+	}
+}
+
+func TestCoverPicturePassesOverAnImageTheEmbedCannotUse(t *testing.T) {
+	// i.ytimg.com picks a resize's format from its signed directive, whatever
+	// the URL's extension. The shaper reads neither AVIF nor WebP and an MP4
+	// cannot label either, so such an answer counts as a miss.
+	for name, body := range map[string][]byte{"avif": avifBytes, "webp": webpBytes} {
+		t.Run(name, func(t *testing.T) {
+			sd := coverJPEG(640, 480)
+			rt := &coverRoundTrip{bodies: map[string]coverResponse{
+				"https://i.ytimg.com/vi/" + testVideoID + "/maxresdefault.jpg": {body: body},
+				"https://i.ytimg.com/vi/" + testVideoID + "/sddefault.jpg":     {body: sd},
+			}}
+			c := newCoverClient(t, rt)
+			v := &youtube.Video{ID: testVideoID, Thumbnails: ladder(testVideoID, [2]int{1280, 720}, [2]int{640, 480})}
+
+			img, note, err := c.coverPicture(context.Background(), v, CoverArtFrame)
+			if err != nil || note != "" {
+				t.Fatalf("coverPicture = %v, %q; want no error and no note", err, note)
+			}
+			if !bytes.Equal(img, sd) {
+				t.Errorf("got %d bytes, want the sddefault JPEG (%d)", len(img), len(sd))
+			}
+		})
 	}
 }
 
@@ -427,19 +550,23 @@ func TestLooksLikeVideoID(t *testing.T) {
 	}
 }
 
-func TestYtimgVideoID(t *testing.T) {
-	cases := map[string]string{
-		"https://i.ytimg.com/vi/dummyVideo0/sddefault.jpg":            "dummyVideo0",
-		"https://i9.ytimg.com/vi_webp/dummyVideo0/hqdefault.webp?a=1": "dummyVideo0",
-		"https://example.com/vi/dummyVideo0/sddefault.jpg":            "",
-		"https://i.ytimg.com/an/dummyVideo0/sddefault.jpg":            "",
-		"https://i.ytimg.com/vi/short/sddefault.jpg":                  "",
-		"https://notytimg.com/vi/dummyVideo0/sddefault.jpg":           "",
-		"": "",
+func TestYtimgRung(t *testing.T) {
+	cases := map[string][2]string{
+		"https://i.ytimg.com/vi/dummyVideo0/sddefault.jpg":                    {"dummyVideo0", "sddefault"},
+		"https://i.ytimg.com/vi/dummyVideo0/hqdefault.jpg?sqp=-oaymwE&rs=AOn": {"dummyVideo0", "hqdefault"},
+		"https://i.ytimg.com/vi_webp/dummyVideo0/maxresdefault.webp":          {"dummyVideo0", "maxresdefault"},
+		"https://i.ytimg.com/vi/dummyVideo0/hq720_2.jpg?sqp=-oaymwE&rs=AOn":   {"dummyVideo0", "hq720_2"},
+		"https://i9.ytimg.com/vi_webp/dummyVideo0/hqdefault.webp?a=1":         {"dummyVideo0", "hqdefault"},
+		"https://example.com/vi/dummyVideo0/sddefault.jpg":                    {},
+		"https://i.ytimg.com/an/dummyVideo0/sddefault.jpg":                    {},
+		"https://i.ytimg.com/vi/short/sddefault.jpg":                          {},
+		"https://notytimg.com/vi/dummyVideo0/sddefault.jpg":                   {},
+		"https://i.ytimg.com/vi/dummyVideo0/":                                 {},
+		"":                                                                    {},
 	}
 	for in, want := range cases {
-		if got := ytimgVideoID(in); got != want {
-			t.Errorf("ytimgVideoID(%q) = %q, want %q", in, got, want)
+		if id, name := ytimgRung(in); id != want[0] || name != want[1] {
+			t.Errorf("ytimgRung(%q) = %q, %q, want %q, %q", in, id, name, want[0], want[1])
 		}
 	}
 }

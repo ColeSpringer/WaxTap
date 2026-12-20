@@ -78,7 +78,9 @@ local file, `transcode` and `normalize` also a directory (`-r` recurses), and
   and defaults to stereo. `--downmix` folds surround down; nothing is upmixed.
 - Tags and cover art: `--embed-metadata` writes title, artist, album, year,
   copyright, and chapters. `--embed-thumbnail` adds the thumbnail as cover
-  art, and `--cover-art square` crops the bars off an Art Track's release art.
+  art, and `--cover-art square` crops off its bars: the pillars around an Art
+  Track's release art, or the letterbox on a widescreen video with no HD
+  thumbnail.
   Tags come from the video and its page; nothing is looked up elsewhere.
   Processing a local file carries its tags, cover art, chapters, and lyrics to
   the output, those of a legacy tag the file's own tags lack included (an

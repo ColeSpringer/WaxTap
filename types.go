@@ -261,10 +261,11 @@ type ProcessSpec struct {
 	IncludeMetadata bool
 
 	// EmbedThumbnail embeds the YouTube thumbnail as front-cover art in the
-	// written audio file, when the output format can carry a picture. It is
-	// off by default and applies to YouTube downloads only, so it is a no-op on a
-	// local-file [Client.Process] (which has no thumbnail to fetch). A fetch or
-	// embed failure never fails the download.
+	// written audio file, when the output format can carry a picture. The
+	// picture is a JPEG or PNG. It is off by default and applies to YouTube
+	// downloads only, so it is a no-op on a local-file [Client.Process] (which
+	// has no thumbnail to fetch). A fetch or embed failure never fails the
+	// download.
 	EmbedThumbnail bool
 
 	// CoverArt selects the shape of the embedded cover picture. The zero value,
@@ -540,7 +541,9 @@ type CoverArtMode uint8
 const (
 	// CoverArtFrame embeds the fetched image verbatim, bars and all. It is the
 	// zero value, so the delivered bytes stay byte-identical to what the CDN sent
-	// and no re-encode generation is spent.
+	// and no re-encode generation is spent. A 16:9 video with no HD thumbnail
+	// gets a letterboxed 4:3 render, since YouTube keeps no bar-free JPEG of one
+	// larger than 320x180.
 	CoverArtFrame CoverArtMode = iota
 	// CoverArtSquare peels uniform-color borders and center-crops what remains to
 	// a square, recovering the release art from the 16:9 canvas (and 4:3
