@@ -274,6 +274,9 @@ func carrySummary(tc *waxtap.TagCarry) string {
 	if len(removed) > 0 {
 		line += " (" + strings.Join(removed, ", ") + " removed by the cut)"
 	}
+	if tc.JoinedTags > 0 {
+		line += "; the tags of " + carryCount(tc.JoinedTags, "joined stream") + " not read"
+	}
 	return line
 }
 
@@ -381,10 +384,13 @@ type warningJSON struct {
 // tagCarryJSON is the --json view of a local process's metadata carry: one
 // item per tag field and per set, in the library's stable spellings. The key
 // is absent when no carry ran; error stands in for the items when the carry
-// itself failed.
+// itself failed. joinedTags counts the streams joined into the input (a
+// chained Ogg rip's later songs, chapters joined into one MP3) whose tags
+// were not read, and is absent when none was counted.
 type tagCarryJSON struct {
-	Items []carryItemJSON `json:"items,omitempty"`
-	Error string          `json:"error,omitempty"`
+	Items      []carryItemJSON `json:"items,omitempty"`
+	Error      string          `json:"error,omitempty"`
+	JoinedTags int             `json:"joinedTags,omitempty"`
 }
 
 type carryItemJSON struct {
@@ -400,7 +406,7 @@ func tagCarryToJSON(tc *waxtap.TagCarry) *tagCarryJSON {
 	if tc == nil {
 		return nil
 	}
-	out := &tagCarryJSON{Error: tc.Error}
+	out := &tagCarryJSON{Error: tc.Error, JoinedTags: tc.JoinedTags}
 	for _, it := range tc.Items {
 		out.Items = append(out.Items, carryItemJSON{
 			Kind:        it.Kind.String(),
@@ -472,7 +478,13 @@ type resultJSON struct {
 	TagCarry *tagCarryJSON `json:"tagCarry,omitempty"`
 	// InputLoss counts what a local input lost; see inputLossJSON.
 	InputLoss *inputLossJSON `json:"inputLoss,omitempty"`
-	Warnings  []warningJSON  `json:"warnings,omitempty"`
+	// UnplayedBytes is how far an undamaged local input goes on behind its
+	// track, in a stream that does not play on from it (a chained Ogg rip's
+	// link of another codec), beside the input-note warning that words it.
+	// Absent when there is no such stream; the album, split and batch
+	// documents carry the same key on each track, piece and item.
+	UnplayedBytes int64         `json:"unplayedBytes,omitempty"`
+	Warnings      []warningJSON `json:"warnings,omitempty"`
 	// Notes are the run's note: diagnostics, in the same {code, detail} shape as
 	// Warnings. They were stderr-only and --quiet-gated, so --json --quiet, the
 	// combination a script is most likely to use, saw none of them.
@@ -505,6 +517,7 @@ func resultToJSON(res *waxtap.Result) resultJSON {
 	out.SourceFormat, out.OutputFormat = formatDTOs(res)
 	out.TagCarry = tagCarryToJSON(res.TagCarry)
 	out.InputLoss = inputLossToJSON(res.InputLoss)
+	out.UnplayedBytes = res.UnplayedBytes
 	if res.Loudness != nil {
 		lj := &loudnessJSON{Target: jsonFloat(res.Loudness.Target)}
 		lj.Input = loudnessInfoToJSON(res.Loudness.Input)

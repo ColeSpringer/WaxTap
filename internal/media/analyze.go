@@ -172,10 +172,12 @@ type Length struct {
 	Duration time.Duration
 	Warnings []string
 	Notes    []string
-	// Loss is how far the header declares past the end of what the file
-	// holds, as the measurement left it: known here for a payload a probe
-	// leaves unwalked, where ProbeResult.Loss is still zero. The truncated
-	// count only; a measurement delivers nothing.
+	// Loss is what the measurement's walk settled: how far the header
+	// declares past the end of what the file holds, known here for a payload
+	// a probe leaves unwalked, where ProbeResult.Loss is still zero, and, of
+	// a file that is whole, the stream behind its track that does not play
+	// and the joined streams whose tags nothing reads. No lost count: a
+	// measurement delivers nothing.
 	Loss Loss
 	// Counted says the count came from decoding the whole file, the one route
 	// left for a source whose headers and positions only state times (WMA
@@ -254,7 +256,7 @@ func (r *Runner) MeasureLength(ctx context.Context, input string) (Length, error
 		Duration: trackDuration(t.Samples, t.Fmt.Rate),
 		Warnings: sourceWarnings(info.Warnings),
 		Notes:    sourceWarnings(info.Notes),
-		Loss:     Loss{TruncatedSamples: info.Truncated, Rate: t.Fmt.Rate},
+		Loss:     infoLoss(info, t.Fmt.Rate),
 		Counted:  t.SamplesCounted,
 	}, nil
 }

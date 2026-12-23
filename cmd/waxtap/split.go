@@ -244,6 +244,9 @@ type splitPieceJSON struct {
 	// InputLoss counts what the piece's span of the rip lost; see
 	// inputLossJSON.
 	InputLoss *inputLossJSON `json:"inputLoss,omitempty"`
+	// UnplayedBytes is as resultJSON's, on the piece that runs to the end of
+	// the rip's track.
+	UnplayedBytes int64 `json:"unplayedBytes,omitempty"`
 }
 
 // splitSkipJSON is one entry of a split document's skipped list: a track the
@@ -273,6 +276,9 @@ func emitSplit(env *appEnv, plan *waxtap.SplitPlan, res *waxtap.SplitResult, she
 		}
 		if i < len(res.InputLoss) {
 			pieces[i].InputLoss = inputLossToJSON(res.InputLoss[i])
+		}
+		if i < len(res.UnplayedBytes) {
+			pieces[i].UnplayedBytes = res.UnplayedBytes[i]
 		}
 	}
 	if env.jsonMode() {

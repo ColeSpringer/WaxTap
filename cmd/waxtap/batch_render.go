@@ -48,9 +48,13 @@ type batchItemRecord struct {
 	Status         string     `json:"status"`
 	IntegratedLUFS *jsonFloat `json:"integratedLufs,omitempty"`
 	Error          *errorJSON `json:"error,omitempty"`
+	// TagCarry itemizes the item's metadata carry; see tagCarryJSON.
+	TagCarry *tagCarryJSON `json:"tagCarry,omitempty"`
 	// InputLoss counts what the item's input lost; see inputLossJSON.
 	InputLoss *inputLossJSON `json:"inputLoss,omitempty"`
-	Warnings  []warningJSON  `json:"warnings,omitempty"`
+	// UnplayedBytes is as resultJSON's.
+	UnplayedBytes int64         `json:"unplayedBytes,omitempty"`
+	Warnings      []warningJSON `json:"warnings,omitempty"`
 }
 
 // itemRecord builds an item record. Measure records contain loudness instead of
@@ -75,7 +79,9 @@ func itemRecord(o batchOutcome, measure bool) batchItemRecord {
 		rec.Output = displayPath(o.output)
 	}
 	if o.result != nil {
+		rec.TagCarry = tagCarryToJSON(o.result.TagCarry)
 		rec.InputLoss = inputLossToJSON(o.result.InputLoss)
+		rec.UnplayedBytes = o.result.UnplayedBytes
 		for _, w := range o.result.Warnings {
 			rec.Warnings = append(rec.Warnings, warningJSON{Code: w.Code.String(), Detail: w.Detail})
 		}

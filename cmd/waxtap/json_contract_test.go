@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/colespringer/waxtap/v3"
+	"github.com/colespringer/waxtap/v3/internal/mediatest"
 )
 
 // runMain executes args the way main does: through the root command, then, for a
@@ -802,6 +803,104 @@ func truncatedCopy(t *testing.T, src, name string) string {
 	return cut
 }
 
+// chainedRip writes a chained Ogg file at dir/rip.ogg of the links given, each
+// a 1 s tone in the codec its encoder names with a title of its own: a
+// recording of a stream. It returns the path and the links' bytes.
+func chainedRip(t *testing.T, dir string, encoders ...string) (string, [][]byte) {
+	t.Helper()
+	var links [][]byte
+	for i, enc := range encoders {
+		p := filepath.Join(dir, "link"+string(rune('a'+i))+".ogg")
+		synthAudio(t, p, enc)
+		if err := mediatest.TagFile(t.Context(), p, "TITLE", "Song "+string(rune('A'+i))); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		links = append(links, b)
+	}
+	chain, err := mediatest.ChainOgg(links...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rip := filepath.Join(dir, "rip.ogg")
+	if err := os.WriteFile(rip, chain, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return rip, links
+}
+
+// warningCodes lists the codes of a document's warnings, in order.
+func warningCodes(doc map[string]any) []string {
+	ws, _ := doc["warnings"].([]any)
+	var codes []string
+	for _, w := range ws {
+		m, _ := w.(map[string]any)
+		c, _ := m["code"].(string)
+		codes = append(codes, c)
+	}
+	return codes
+}
+
+// A rip whose later songs' tags go unread says how many under
+// tagCarry.joinedTags, and one that goes on in a stream of another codec
+// counts its bytes under unplayedBytes, beside the warnings that word them.
+// The rip is whole, so no inputLoss says it was damaged. The human receipt
+// says the first too.
+func TestJSONDocumentCountsWhatARipsOutputLacks(t *testing.T) {
+	t.Run("joined tags", func(t *testing.T) {
+		dir := t.TempDir()
+		rip, _ := chainedRip(t, dir, "libvorbis", "libvorbis")
+		stdout, stderr, code := runMain(t, "transcode", rip, filepath.Join(dir, "out.flac"), "--json")
+		if code != 0 {
+			t.Fatalf("exit %d: %s", code, stderr)
+		}
+		doc := oneJSONDoc(t, stdout)
+		carry, _ := doc["tagCarry"].(map[string]any)
+		if carry["joinedTags"] != float64(1) {
+			t.Errorf("tagCarry = %v, want joinedTags 1", carry)
+		}
+		if _, ok := doc["inputLoss"]; ok {
+			t.Errorf("inputLoss = %v, want none: every link played", doc["inputLoss"])
+		}
+		stdout, stderr, code = runMain(t, "transcode", rip, filepath.Join(dir, "human.flac"))
+		if code != 0 {
+			t.Fatalf("exit %d: %s", code, stderr)
+		}
+		if out := stdout + stderr; !strings.Contains(out, "the tags of 1 joined stream not read") {
+			t.Errorf("human output lacks the unread stream:\n%s", out)
+		}
+	})
+	t.Run("unplayed bytes", func(t *testing.T) {
+		dir := t.TempDir()
+		rip, links := chainedRip(t, dir, "libvorbis", "libopus")
+		for name, args := range map[string][]string{
+			"transcode":    {"transcode", rip, filepath.Join(dir, "out.flac"), "--json"},
+			"measure-only": {"normalize", rip, "--measure-loudness", "--json"},
+		} {
+			t.Run(name, func(t *testing.T) {
+				stdout, stderr, code := runMain(t, args...)
+				if code != 0 {
+					t.Fatalf("exit %d: %s", code, stderr)
+				}
+				doc := oneJSONDoc(t, stdout)
+				if doc["unplayedBytes"] != float64(len(links[1])) {
+					t.Errorf("unplayedBytes = %v, want the second link's %d", doc["unplayedBytes"], len(links[1]))
+				}
+				if _, ok := doc["inputLoss"]; ok {
+					t.Errorf("inputLoss = %v on an undamaged rip", doc["inputLoss"])
+				}
+				codes := warningCodes(doc)
+				if !slices.Contains(codes, "input-note") || slices.Contains(codes, "input-damage") {
+					t.Errorf("warnings = %v, want input-note and no input-damage", codes)
+				}
+			})
+		}
+	})
+}
+
 // What an input lost reaches --json as numbers under inputLoss, beside the
 // input-damage warning that words it, for a write and for a measurement. A
 // whole input's document has no such key.
@@ -831,6 +930,9 @@ func TestJSONDocumentCarriesInputLoss(t *testing.T) {
 			// Every field is there once the object is, the zero one included.
 			if loss["lostSamples"] != float64(0) || loss["sampleRate"] != float64(44100) || len(loss) != 3 {
 				t.Errorf("inputLoss = %v, want lostSamples 0, sampleRate 44100, and nothing else", loss)
+			}
+			if _, ok := doc["unplayedBytes"]; ok {
+				t.Errorf("unplayedBytes = %v on a file with no stream behind its track", doc["unplayedBytes"])
 			}
 			warns, _ := doc["warnings"].([]any)
 			if len(warns) == 0 {
@@ -874,6 +976,41 @@ func TestJSONSplitDocumentCarriesInputLossPerPiece(t *testing.T) {
 	loss, _ := last["inputLoss"].(map[string]any)
 	if n, _ := loss["truncatedSamples"].(float64); n <= 0 || loss["lostSamples"] != float64(0) || loss["sampleRate"] != float64(44100) {
 		t.Errorf("pieces[1].inputLoss = %v, want what the rip's last track ends short by", last["inputLoss"])
+	}
+}
+
+// A directory run's item record itemizes the item's metadata carry and counts
+// a stream that did not play, as a single file's document does; a record with
+// neither has neither key.
+func TestBatchItemRecordCarriesTagCarryAndUnplayedBytes(t *testing.T) {
+	keys := func(res *waxtap.Result) map[string]any {
+		t.Helper()
+		raw, err := json.Marshal(itemRecord(batchOutcome{input: "rip.ogg", output: "out/rip.flac", status: statusOK, result: res}, false))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	rec := keys(&waxtap.Result{
+		TagCarry:      &waxtap.TagCarry{Items: []waxtap.CarryItem{{Kind: waxtap.CarryField, Key: "TITLE", Count: 1}}, JoinedTags: 2},
+		UnplayedBytes: 4096,
+	})
+	carry, _ := rec["tagCarry"].(map[string]any)
+	if items, _ := carry["items"].([]any); len(items) != 1 || carry["joinedTags"] != float64(2) {
+		t.Errorf("tagCarry = %v, want the item and joinedTags 2", rec["tagCarry"])
+	}
+	if rec["unplayedBytes"] != float64(4096) {
+		t.Errorf("unplayedBytes = %v, want 4096", rec["unplayedBytes"])
+	}
+	plain := keys(&waxtap.Result{})
+	for _, k := range []string{"tagCarry", "unplayedBytes"} {
+		if _, ok := plain[k]; ok {
+			t.Errorf("%s = %v on an item with none", k, plain[k])
+		}
 	}
 }
 

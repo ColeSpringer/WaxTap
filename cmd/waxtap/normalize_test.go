@@ -386,14 +386,14 @@ func TestAlbumTracksJSONTagCarry(t *testing.T) {
 		{Items: []waxtap.CarryItem{{Kind: waxtap.CarryChapters, Count: 3, Disposition: waxtap.DispositionCarried}}},
 		nil,
 	}
-	rows := albumTracksJSON(inputs, per, []string{"out/a.flac", "out/b.flac"}, carries, nil)
+	rows := albumTracksJSON(inputs, per, []string{"out/a.flac", "out/b.flac"}, carries, nil, nil)
 	if rows[0].TagCarry == nil || len(rows[0].TagCarry.Items) != 1 || rows[0].TagCarry.Items[0].Kind != "chapters" {
 		t.Errorf("track 0 tagCarry = %+v, want the chapter item", rows[0].TagCarry)
 	}
 	if rows[1].TagCarry != nil {
 		t.Errorf("track 1 tagCarry = %+v, want none for a track that carried nothing", rows[1].TagCarry)
 	}
-	for i, row := range albumTracksJSON(inputs, per, nil, nil, nil) {
+	for i, row := range albumTracksJSON(inputs, per, nil, nil, nil, nil) {
 		if row.TagCarry != nil || row.Output != "" {
 			t.Errorf("measurement row %d = %+v, want no output and no carry", i, row)
 		}
@@ -408,8 +408,8 @@ func TestAlbumTracksJSONInputLoss(t *testing.T) {
 	per := []waxtap.LoudnessInfo{{}, {}}
 	losses := []*waxtap.InputLoss{nil, {TruncatedSamples: 8192, SampleRate: 44100}}
 	for name, rows := range map[string][]albumTrackJSON{
-		"measure": albumTracksJSON(inputs, per, nil, nil, losses),
-		"process": albumTracksJSON(inputs, per, []string{"out/a.flac", "out/b.flac"}, []*waxtap.TagCarry{nil, nil}, losses),
+		"measure": albumTracksJSON(inputs, per, nil, nil, losses, nil),
+		"process": albumTracksJSON(inputs, per, []string{"out/a.flac", "out/b.flac"}, []*waxtap.TagCarry{nil, nil}, losses, nil),
 	} {
 		raw, err := json.Marshal(rows)
 		if err != nil {

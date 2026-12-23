@@ -555,16 +555,17 @@ func TestAlbumMeasuresAMemberWhosePositionsDiffer(t *testing.T) {
 		}
 	}
 
-	// The write path agrees: both tracks are written. The target is WAV
-	// because FLAC refuses this layout at its own encoder.
+	// The write path agrees: both tracks are written, as FLAC, whose encoder
+	// states a layout that is not its own for the count (the side pair) in a
+	// channel mask.
 	out := filepath.Join(dir, "out")
 	if _, perr := c.ProcessAlbum(ctx, []AlbumTrack{
-		{Input: back, Output: filepath.Join(out, "a.wav")},
-		{Input: side, Output: filepath.Join(out, "b.wav")},
-	}, -14, TranscodeSpec{Format: FormatWAV}); perr != nil {
+		{Input: back, Output: filepath.Join(out, "a.flac")},
+		{Input: side, Output: filepath.Join(out, "b.flac")},
+	}, -14, TranscodeSpec{Format: FormatFLAC}); perr != nil {
 		t.Fatalf("ProcessAlbum: %v", perr)
 	}
-	for _, n := range []string{"a.wav", "b.wav"} {
+	for _, n := range []string{"a.flac", "b.flac"} {
 		if _, serr := os.Stat(filepath.Join(out, n)); serr != nil {
 			t.Errorf("%s was not written: %v", n, serr)
 		}

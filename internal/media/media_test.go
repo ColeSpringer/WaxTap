@@ -1595,6 +1595,34 @@ func TestLossOfALazyPayloadComesFromTheMeasurement(t *testing.T) {
 	}
 }
 
+// A stream that does not play is no damage: it leads the engine's remarks on a
+// whole file, in WaxFlow's wording, and stays out of the damage line and its
+// count.
+func TestUnplayedLeadsTheNotesAndIsNoDamage(t *testing.T) {
+	l := Loss{UnplayedBytes: 4096, JoinedTags: 2, Rate: 44100}
+	if l.Counted() || l.Material() || l.Note() != "" {
+		t.Errorf("an unplayed stream read as damage: counted %v, material %v, note %q", l.Counted(), l.Material(), l.Note())
+	}
+	note := l.UnplayedNote()
+	if !strings.Contains(note, "4096 bytes") {
+		t.Fatalf("UnplayedNote = %q, want the byte count", note)
+	}
+	remarks := []string{"an extra stream was ignored"}
+	led := l.LeadNotes(remarks)
+	if len(led) != 2 || led[0] != note || led[1] != remarks[0] {
+		t.Errorf("LeadNotes = %q, want the unplayed line then the remark", led)
+	}
+	if again := l.LeadNotes(led); len(again) != 2 {
+		t.Errorf("LeadNotes led twice: %q", again)
+	}
+	if got := (Loss{Rate: 44100}).LeadNotes(remarks); len(got) != 1 || (Loss{}).UnplayedNote() != "" {
+		t.Errorf("a source that plays to its end got a line: %q", got)
+	}
+	if got := l.Lead(remarks); len(got) != 1 {
+		t.Errorf("Lead = %q, want the damage notes untouched", got)
+	}
+}
+
 // A short-decode check holds a read to a declared length and credits the
 // truncation the engine counted, but only the part that length still
 // includes. Crediting the read's whole count against a length that already

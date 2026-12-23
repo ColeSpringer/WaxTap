@@ -88,6 +88,26 @@ func FrontTrimVorbis(ogg []byte) ([]byte, int64, error) {
 	return out.Bytes(), trim, nil
 }
 
+// ChainOgg joins whole Ogg files into one chained file (RFC 3533 section 4),
+// as a recording of a stream holds its songs: each a link that opens with its
+// own headers, under a serial number of its own. A stream server gives every
+// link a serial no other has, where WaxFlow's muxer writes one for every
+// file, so each link's pages are restated under a serial of its own.
+func ChainOgg(links ...[]byte) ([]byte, error) {
+	var out bytes.Buffer
+	for i, link := range links {
+		pages, err := oggPages(link)
+		if err != nil {
+			return nil, fmt.Errorf("ChainOgg: link %d: %w", i, err)
+		}
+		for _, p := range pages {
+			binary.LittleEndian.PutUint32(p.head[14:], 0x6c696e6b+uint32(i))
+			out.Write(p.bytes())
+		}
+	}
+	return out.Bytes(), nil
+}
+
 // oggPage is one Ogg page, parsed far enough to move packets between pages and
 // restate a granule.
 type oggPage struct {

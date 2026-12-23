@@ -48,10 +48,12 @@ type ProbeResult struct {
 	// what the file holds, where opening the file settles that: the audio a
 	// file cut short lost off its end, which the length reported here no
 	// longer shows because it is the length that is there. Only the truncated
-	// count is ever set, since a probe reads nothing to deliver as silence. A
-	// payload walked lazily (an MP3 on its Xing count, a fragmented MP4)
-	// states it once a read or a measurement reaches the end
-	// (Result.Loss, Length.Loss).
+	// count is set as a rule, since a probe reads nothing to deliver as
+	// silence, and the counts of a whole file (a stream that does not play,
+	// joined streams' tags) come with a read or a walk. A payload walked
+	// lazily (an MP3 on its Xing count, a fragmented MP4) states its
+	// truncation once a read or a measurement reaches the end (Result.Loss,
+	// Length.Loss).
 	Loss Loss
 	// LengthClaimed says the default track's length is a claim the headers
 	// make, not a count a read confirmed: the demuxer walks its payload
@@ -214,7 +216,7 @@ func mapProbe(info *format.Info, size int64) ProbeResult {
 	def := info.Default()
 	pr.Streams = append(pr.Streams, stream(def))
 	pr.Format.Duration = trackDuration(def.Samples, def.Fmt.Rate)
-	pr.Loss = Loss{TruncatedSamples: info.Truncated, Rate: def.Fmt.Rate}
+	pr.Loss = infoLoss(info, def.Fmt.Rate)
 	for _, t := range info.Tracks {
 		if t.ID == def.ID {
 			continue

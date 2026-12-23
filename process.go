@@ -111,6 +111,7 @@ func (c *Client) Process(ctx context.Context, req ProcessRequest) (res *Result, 
 	res.InputPath = req.Input
 	// Beside the warning that words it, and local-only for its reason.
 	res.InputLoss = inputLossOf(pres.SourceLoss)
+	res.UnplayedBytes = pres.SourceLoss.UnplayedBytes
 
 	deliver := pres.OutputPath
 	// The pipeline wrote nothing for a measure-only run, or for an input
@@ -135,7 +136,7 @@ func (c *Client) Process(ctx context.Context, req ProcessRequest) (res *Result, 
 		case !pres.Transcoded && !pres.Cut:
 			own = ownAudioRestore
 		}
-		res.TagCarry = c.carryTags(ctx, req.Input, deliver, req.Output.path, appliedCutFrom(pres), own, em)
+		res.TagCarry = c.carryTags(ctx, req.Input, deliver, req.Output.path, appliedCutFrom(pres), own, pres.SourceLoss.JoinedTags, em)
 	}
 
 	em.stage(StageFinalizing)
@@ -259,6 +260,9 @@ type AlbumLoudnessResult struct {
 	// track that lost nothing by either count. Only a loss under the half
 	// second an album refuses a track over is ever here. See InputLoss.
 	InputLoss []*InputLoss
+	// UnplayedBytes counts, in input order, how far each track's file goes on
+	// in a stream that does not play; see Result.UnplayedBytes.
+	UnplayedBytes []int64
 }
 
 // MeasureResult reports a single file's loudness and what the read found in
@@ -274,6 +278,9 @@ type MeasureResult struct {
 	// show, at the file's own rate; nil when it lost nothing by either
 	// count. See InputLoss.
 	InputLoss *InputLoss
+	// UnplayedBytes counts how far the file goes on in a stream that does not
+	// play, which the measurement does not cover; see Result.UnplayedBytes.
+	UnplayedBytes int64
 }
 
 // Measure reports EBU R128 loudness for a single local audio file, and what
@@ -293,7 +300,7 @@ func (c *Client) Measure(ctx context.Context, path string) (*MeasureResult, erro
 	if res.Loudness == nil || res.Loudness.Input == nil {
 		return nil, fmt.Errorf("waxtap.Measure: no loudness measured for %s", path)
 	}
-	return &MeasureResult{Loudness: *res.Loudness.Input, Warnings: res.Warnings, InputLoss: res.InputLoss}, nil
+	return &MeasureResult{Loudness: *res.Loudness.Input, Warnings: res.Warnings, InputLoss: res.InputLoss, UnplayedBytes: res.UnplayedBytes}, nil
 }
 
 // MeasureAlbum measures local audio files as one album and also returns each
@@ -324,9 +331,12 @@ func (c *Client) MeasureAlbum(ctx context.Context, paths []string) (*AlbumLoudne
 		PerTrack:  make([]LoudnessInfo, len(perTrack)),
 		Warnings:  albumInputWarnings(paths, probes, perTrack, album, nil),
 		InputLoss: make([]*InputLoss, len(perTrack)),
+
+		UnplayedBytes: make([]int64, len(perTrack)),
 	}
 	for i, l := range perTrack {
 		res.PerTrack[i] = loudnessInfo(l)
+		res.UnplayedBytes[i] = l.Loss.UnplayedBytes
 		res.InputLoss[i] = inputLossOf(l.Loss)
 	}
 	return res, nil
@@ -334,7 +344,8 @@ func (c *Client) MeasureAlbum(ctx context.Context, paths []string) (*AlbumLoudne
 
 // albumRead is what one track's write found in its input: the damage notes,
 // which reach past the headers the way a measurement's do, and the engine's
-// count of what the input lost, at the rate of the file written.
+// counts of what the output lacks of the input (media.Loss), at the rate of
+// the file written.
 type albumRead struct {
 	found []string
 	loss  media.Loss
@@ -372,7 +383,7 @@ func albumInputWarnings(inputs []string, probes []albumProbe, perTrack []loudnes
 		// The count of what the track lost leads its findings. Only a loss
 		// under the threshold albumShortDecode refuses reaches here.
 		damaged.observe(in, inputDamageNote(loss.Lead(mergeRemarks(p.damage, measured, found))), loss.Counted())
-		noted.observe(in, inputNote(p.notes), false)
+		noted.observe(in, inputNote(loss.LeadNotes(p.notes)), loss.UnplayedBytes > 0)
 	}
 	damaged.warn(em)
 	noted.warn(em)
@@ -416,6 +427,9 @@ type AlbumProcessResult struct {
 	// by either count. Only a loss under the half second an album refuses a
 	// track over is ever here. See InputLoss.
 	InputLoss []*InputLoss
+	// UnplayedBytes counts, in track order, how far each track's input goes
+	// on in a stream that does not play; see Result.UnplayedBytes.
+	UnplayedBytes []int64
 	// Delivered is the loudness of the normalized album. It is measured, over the
 	// written outputs, only where a measurement is the sole way to know it: a
 	// boosting gain in PeakLimit mode, where the true-peak limiter gives back an
@@ -624,6 +638,7 @@ func (c *Client) ProcessAlbum(ctx context.Context, tracks []AlbumTrack, target f
 		Outputs:         make([]string, len(tracks)),
 		TagCarry:        make([]*TagCarry, len(tracks)),
 		InputLoss:       make([]*InputLoss, len(tracks)),
+		UnplayedBytes:   make([]int64, len(tracks)),
 	}
 	for i, l := range perTrack {
 		res.PerTrack[i] = loudnessInfo(l)
@@ -670,6 +685,7 @@ func (c *Client) ProcessAlbum(ctx context.Context, tracks []AlbumTrack, target f
 		// the encode's cover the whole read, the probe's entries included.
 		written[i] = albumRead{found: tres.InputWarnings, loss: tres.Loss}
 		res.InputLoss[i] = inputLossOf(tres.Loss)
+		res.UnplayedBytes[i] = tres.Loss.UnplayedBytes
 		if !headerGain {
 			// A packet copy encodes nothing, so there are no output levels to
 			// read and no fold to find; both would cost a probe to learn what
@@ -696,7 +712,7 @@ func (c *Client) ProcessAlbum(ctx context.Context, tracks []AlbumTrack, target f
 		case headerGain:
 			own = ownAudioRestore
 		}
-		res.TagCarry[i] = c.carryTags(ctx, t.Input, t.Output, t.Output, nil, own, tem)
+		res.TagCarry[i] = c.carryTags(ctx, t.Input, t.Output, t.Output, nil, own, tres.Loss.JoinedTags, tem)
 		carry.observe(em, tem.collected())
 		res.Outputs[i] = t.Output
 	}

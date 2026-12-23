@@ -29,6 +29,19 @@ type TagCarry struct {
 	// source carried tags reports its carry as failed here rather than
 	// silently.
 	Error string
+	// JoinedTags counts the streams joined into the input whose tags the
+	// carry did not read, so the output lacks them: the later songs of a
+	// chained Ogg file, as a rip of a radio stream is, and the chapters behind
+	// the first in MP3 or ADTS files joined end to end. Every stream plays,
+	// and a file's tags are read from one: the one it opens with, or the
+	// APEv2 or ID3v1 tag it ends with where it opens with none. The count is
+	// the engine's and the whole input's, whatever a cut keeps of it, and a
+	// split states it on every piece. A stream whose tag says nothing of a
+	// recording (an encoder's stamp, a level) is not counted, and neither is a
+	// closing tag that repeats the one the file opens with. Zero is no promise
+	// that every stream's tags were read. The same count is in the
+	// WarnTagCarry detail.
+	JoinedTags int
 }
 
 // CarryKind names what a CarryItem describes.
@@ -69,9 +82,15 @@ const (
 	// why.
 	DispositionDropped
 	// DispositionExcluded means policy left it off: a value describing the
-	// input's own audio (ReplayGain, an encoder stamp) that a re-encode or cut
-	// made wrong. A pure remux keeps that audio and restores such values,
-	// which then report DispositionCarried.
+	// input file rather than the work. One describing its audio (ReplayGain,
+	// an encoder stamp or its settings, mp3gain's record) is left off where a
+	// re-encode or cut made it wrong; a pure remux keeps that audio and
+	// restores such values, which then report DispositionCarried. One naming
+	// the container an earlier copy of the audio was in (an MP4's brands, a
+	// Matroska track's statistics, as ffmpeg carries them into what it
+	// converts) is left off every output. A rip's embedded cue sheet is left
+	// off a cut and off the pieces of a split, and so is each field of the
+	// rip's that a split's piece takes from the cue sheet instead.
 	DispositionExcluded
 	// DispositionRemoved means a cut took every piece of a set along with the
 	// audio it described, so the output holds none; Removed counts them. It
@@ -245,6 +264,37 @@ func (tc *TagCarry) restored(keys []string) {
 	for i, it := range tc.Items {
 		if it.Kind == CarryField && it.Disposition == DispositionExcluded && slices.Contains(keys, it.Key) {
 			tc.Items[i].Disposition, tc.Items[i].Reason = DispositionCarried, ""
+		}
+	}
+}
+
+// holds reports whether the carry landed an item of kind and key.
+func (tc *TagCarry) holds(kind CarryKind, key string) bool {
+	return slices.ContainsFunc(tc.Items, func(it CarryItem) bool {
+		return it.Kind == kind && it.Key == key && (it.Disposition == DispositionCarried || it.Disposition == DispositionDowngraded)
+	})
+}
+
+// leftOff marks the field of key as left off by policy for reason, where the
+// carry wrote it and the caller then took it back off the output.
+func (tc *TagCarry) leftOff(key, reason string) {
+	if tc == nil {
+		return
+	}
+	for i, it := range tc.Items {
+		if it.Kind == CarryField && it.Key == key && (it.Disposition == DispositionCarried || it.Disposition == DispositionDowngraded) {
+			tc.Items[i].Disposition, tc.Items[i].Reason = DispositionExcluded, reason
+		}
+	}
+}
+
+// replace puts it in the place of the excluded field of its key: one a remux
+// tried to put back and the output did not take.
+func (tc *TagCarry) replace(it CarryItem) {
+	for i, have := range tc.Items {
+		if have.Kind == CarryField && have.Disposition == DispositionExcluded && have.Key == it.Key {
+			tc.Items[i] = it
+			return
 		}
 	}
 }

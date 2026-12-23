@@ -7,6 +7,7 @@ import (
 
 	"github.com/colespringer/waxflow"
 	"github.com/colespringer/waxflow/audio"
+	"github.com/colespringer/waxflow/format"
 )
 
 // Short-decode detection: a decode (or measurement) that delivers materially
@@ -64,15 +65,17 @@ func ShortMeasureNote(got, declared, counted time.Duration) string {
 		got.Round(10*time.Millisecond), declared.Round(10*time.Millisecond))
 }
 
-// Loss is the engine's two counts of what a read's source lost, neither of
-// which a length shows. A hole keeps the stream's length, with silence where
-// the audio was (a FLAC, native or in Ogg, numbers its frames, so the engine
-// knows the size of the gap), and a file cut short has its length restated to
-// what it holds. Both are at Rate, on the timeline of the result they came
-// from (waxflow.TranscodeResult, waxflow.AnalyzeResult): an encode that
-// resamples states them at the output's rate.
+// Loss is the engine's counts of what a read's source holds or declares that
+// the result does not, none of which a length shows. A hole keeps the stream's
+// length, with silence where the audio was (a FLAC, native or in Ogg, numbers
+// its frames, so the engine knows the size of the gap), and a file cut short
+// has its length restated to what it holds. Both are at Rate, on the timeline
+// of the result they came from (waxflow.TranscodeResult,
+// waxflow.AnalyzeResult): an encode that resamples states them at the
+// output's rate. The other two are of a source that is not damaged: audio
+// behind the end of its track, and tags of streams joined into it.
 //
-// The zero value is a source that lost nothing by either count. That is also
+// The zero value is a source that lost nothing by any count. That is also
 // what damage that shortens the read reports, which is every hole outside
 // FLAC; the short-decode check above is the one that finds those.
 type Loss struct {
@@ -83,9 +86,21 @@ type Loss struct {
 	// the end of what the file holds. None of them was delivered.
 	TruncatedSamples int64
 	Rate             int
+	// UnplayedBytes counts the bytes the source goes on for behind the end of
+	// its track, in a stream that does not play on from it: a chained Ogg
+	// file's link of another codec, or of a format that does not convert to
+	// the track's (waxflow.TranscodeResult.UnplayedBytes). None of them was
+	// delivered, and the count is known once a read has met the stream.
+	UnplayedBytes int64
+	// JoinedTags counts the streams joined into the source whose tags nothing
+	// reads (waxflow.TranscodeResult.JoinedTags): a chained Ogg rip's later
+	// songs, chapters joined into one MP3. A tag library reads one stream's,
+	// so a carry leaves theirs behind. A loudness measurement states none
+	// (waxflow.AnalyzeResult); a walk of the source does (Length.Loss).
+	JoinedTags int
 }
 
-// Counted reports whether the source lost anything by either count.
+// Counted reports whether the source is damaged by either count of it.
 func (l Loss) Counted() bool { return l.LostSamples > 0 || l.TruncatedSamples > 0 }
 
 // Lost is how much of the delivered audio is silence where damage took it, 0
@@ -137,6 +152,25 @@ func (l Loss) Note() string {
 	return r.LossNote()
 }
 
+// UnplayedNote renders WaxFlow's line for a source that goes on in a stream
+// its track does not play, or "" for none. It is apart from Note, since such
+// a source is not damaged.
+func (l Loss) UnplayedNote() string {
+	r := waxflow.TranscodeResult{UnplayedBytes: l.UnplayedBytes}
+	return r.UnplayedNote()
+}
+
+// LeadNotes puts the unplayed line (UnplayedNote) at the head of the engine's
+// remarks on a source that is not damaged, or returns them untouched for one
+// that plays to its end. notes is not modified.
+func (l Loss) LeadNotes(notes []string) []string {
+	note := l.UnplayedNote()
+	if note == "" || slices.Contains(notes, note) {
+		return notes
+	}
+	return append([]string{note}, notes...)
+}
+
 // Lead puts the loss line (Note) at the head of a read's damage notes, or
 // returns them untouched for a source that lost nothing. It leads because it
 // is the line with the totals and callers cap the list they render: a FLAC
@@ -152,11 +186,19 @@ func (l Loss) Lead(notes []string) []string {
 
 // lossOf extracts the loss counts from an engine transcode result.
 func lossOf(r *waxflow.TranscodeResult) Loss {
-	return Loss{LostSamples: r.LostSamples, TruncatedSamples: r.TruncatedSamples, Rate: r.Format.Rate}
+	return Loss{LostSamples: r.LostSamples, TruncatedSamples: r.TruncatedSamples, Rate: r.Format.Rate,
+		UnplayedBytes: r.UnplayedBytes, JoinedTags: r.JoinedTags}
 }
 
 // AnalysisLoss extracts the loss counts from an engine measurement. A group's
 // own result carries its members' totals and no rate to time them at.
 func AnalysisLoss(r *waxflow.AnalyzeResult) Loss {
-	return Loss{LostSamples: r.LostSamples, TruncatedSamples: r.TruncatedSamples, Rate: r.Format.Rate}
+	return Loss{LostSamples: r.LostSamples, TruncatedSamples: r.TruncatedSamples, Rate: r.Format.Rate,
+		UnplayedBytes: r.UnplayedBytes}
+}
+
+// infoLoss is what opening or walking a source has settled of its counts so
+// far, at rate (format.Info's live fields).
+func infoLoss(info *format.Info, rate int) Loss {
+	return Loss{TruncatedSamples: info.Truncated, Rate: rate, UnplayedBytes: info.Unplayed, JoinedTags: info.JoinedTags}
 }

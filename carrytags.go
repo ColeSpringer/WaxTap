@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,9 +14,11 @@ import (
 	"github.com/colespringer/waxlabel/tag"
 )
 
-// ownAudio says what a carry does with the tags that describe the source's own
-// audio (ReplayGain and R128 gains, encoder stamps, an AcoustID fingerprint),
-// which WaxLabel's transfer excludes.
+// ownAudio says what a carry does with the tags that describe the source file
+// rather than the work, which WaxLabel's transfer excludes: its audio
+// (ReplayGain and R128 gains, encoder stamps and settings, an AcoustID
+// fingerprint, mp3gain's record, a FLAC channel mask) and the container an
+// earlier copy of it was in (ancestorStamp).
 type ownAudio uint8
 
 const (
@@ -35,15 +38,16 @@ const (
 // it: shifted by the audio removed before them, dropped when their content was
 // removed. Carrying them unmapped would point at removed audio.
 //
-// own says what to do with the tags that describe the source's own audio,
-// which WaxLabel's transfer excludes (ReplayGain and R128 gains, encoder
-// stamps, an AcoustID fingerprint). Dropping them is right for a re-encode or
-// a cut; a whole-file packet copy leaves the audio untouched, so those values
-// still hold and are restored. The third case is a copy whose loudness moved
-// anyway, through the Opus header gain: the gain family is dropped, since
-// those values state a gain relative to a loudness the head no longer
-// delivers and a player honoring them would land off target, and everything
-// else is restored, since it describes packets that did not change.
+// own says what to do with the tags that describe the source file, which
+// WaxLabel's transfer excludes (ownAudio). Dropping them is right for a
+// re-encode or a cut; a whole-file packet copy leaves the audio untouched, so
+// the values that describe it still hold and are restored. The third case is
+// a copy whose loudness moved anyway, through the Opus header gain: the gain
+// family is dropped, since those values state a gain relative to a loudness
+// the head no longer delivers and a player honoring them would land off
+// target, and everything else of the audio's is restored, since it describes
+// packets that did not change. What names a container stays off every output
+// (ancestorStamp).
 //
 // dest is the path warnings name. It differs from outPath when the output is
 // staged for an exclusive publish, where outPath is a temp name the user never
@@ -54,9 +58,13 @@ const (
 // number over. Cosmetic, and the alternative is deferring the whole carry until
 // after the path is known, which would mean publishing an untagged file first.
 //
+// joined is how many streams joined into the source hold tags nothing reads,
+// as the engine's read of it counted them (media.Loss.JoinedTags). WaxLabel
+// reads one stream's, so the output lacks theirs, and the carry says so.
+//
 // It returns the itemized report Result.TagCarry exposes, nil when no carry
 // ran: the same facts the warning tells, one item per field and per set.
-func (c *Client) carryTags(ctx context.Context, srcPath, outPath, dest string, cut *appliedCut, own ownAudio, em *emitter) *TagCarry {
+func (c *Client) carryTags(ctx context.Context, srcPath, outPath, dest string, cut *appliedCut, own ownAudio, joined int, em *emitter) *TagCarry {
 	src, err := waxlabel.ParseFile(ctx, srcPath)
 	if err != nil {
 		// An unreadable source carried nothing before either, so there is no
@@ -66,13 +74,29 @@ func (c *Client) carryTags(ctx context.Context, srcPath, outPath, dest string, c
 		c.log.Debug("tag carry: source not readable", "path", srcPath, "err", err)
 		return nil
 	}
-	floor := legacyFloorOf(src, own)
-	if src.Tags().Len() == 0 && len(src.Pictures()) == 0 && len(src.Chapters()) == 0 && len(src.SyncedLyrics()) == 0 && floor.empty() {
-		return nil
+	ends, another, err := closingTags(ctx, src, srcPath)
+	if another && src.Tags().Len() > 0 {
+		// The file opens with a tag, which is the one a reader takes, and the
+		// tag it ends with is another recording's: flooring from it would give
+		// the output one chapter's title and another's track number. WaxFlow's
+		// own floor takes it all the same, the one place the two part.
+		ends = &waxlabel.Document{}
+	}
+	floor := legacyFloorOf(src, ends, own)
+	if err != nil && ctx.Err() == nil {
+		floor.unread = err.Error()
 	}
 	out := warnName(dest, outPath)
 	warn := func(detail string) { em.warn(WarnTagCarry, detail) }
-	tc := &TagCarry{}
+	tc := &TagCarry{JoinedTags: max(joined, 0)}
+	if src.Tags().Len() == 0 && len(src.Pictures()) == 0 && len(src.Chapters()) == 0 && len(src.SyncedLyrics()) == 0 && floor.empty() {
+		if tc.JoinedTags == 0 {
+			return nil
+		}
+		// The stream the tags are read from holds none, and others do.
+		warn(fmt.Sprintf("no metadata carried to %s: %s", out, joinedTagsNote(tc.JoinedTags, cut != nil)))
+		return tc
+	}
 	failed := func(err error) *TagCarry {
 		tc.Error = fmt.Sprintf("could not carry metadata into %s: %v", out, err)
 		warn(tc.Error)
@@ -128,7 +152,14 @@ func (c *Client) carryTags(ctx context.Context, srcPath, outPath, dest string, c
 	// The dry run costs no write: Transfer.Plan is a pure simulation. A legacy
 	// floor is the carry's own write and report, so a source holding one
 	// always runs.
-	if own == ownAudioDrop && chapters == nil && lyrics == nil && len(unprojectedSourceNotes(src)) == 0 && floor.empty() {
+	// The one value a re-encode puts back (channelMaskOn); a packet copy
+	// puts it back with the rest (restoreOwnAudio).
+	var mask []string
+	maskStated := false
+	if own == ownAudioDrop {
+		mask, maskStated = channelMaskOn(src, dst)
+	}
+	if own == ownAudioDrop && chapters == nil && lyrics == nil && len(unprojectedSourceNotes(src)) == 0 && floor.empty() && tc.JoinedTags == 0 && mask == nil {
 		if pre, perr := tr.Plan(dst.Capabilities().Format); perr == nil && nothingToSay(pre) {
 			c.log.Debug("tag carry: nothing the output could hold", "from", srcPath, "to", outPath)
 			return nil
@@ -178,15 +209,32 @@ func (c *Client) carryTags(ctx context.Context, srcPath, outPath, dest string, c
 		// The one post-transfer fix-up left re-edits the document the
 		// transfer returned, the blessed path for writing after an in-place
 		// commit (and a no-op plan still returns the unchanged document).
-		restored, fixNote, ferr := restoreOwnAudio(ctx, postDoc, outPath, src, report, own == ownAudioRestoreButGain)
+		restored, lost, fixNote, ferr := restoreOwnAudio(ctx, postDoc, outPath, src, report, own == ownAudioRestoreButGain)
 		if ferr != nil {
 			notes = append(notes, fmt.Sprintf("own-audio tags (ReplayGain and similar) could not be restored: %v", ferr))
 		} else {
 			tc.restored(restored)
+			for _, it := range lost {
+				tc.replace(it)
+				notes = append(notes, carryItemNote(it))
+			}
 			if fixNote != "" {
 				notes = append(notes, fixNote)
 			}
 		}
+	}
+
+	// A re-encode or cut that kept the channels kept where they play, which a
+	// FLAC states in a tag the transfer leaves off with the encoder's stamps.
+	if mask != nil {
+		held, merr := restoreChannelMask(ctx, outPath, mask)
+		if merr != nil {
+			notes = append(notes, fmt.Sprintf("the channel layout tag could not be restored: %v", merr))
+		}
+		maskStated = held
+	}
+	if maskStated {
+		tc.restored([]string{string(channelMaskKey)})
 	}
 
 	// What the source's legacy blocks hold is written last, onto a document
@@ -196,6 +244,20 @@ func (c *Client) carryTags(ctx context.Context, srcPath, outPath, dest string, c
 		notes = append(notes, fmt.Sprintf("tags from the source's legacy tag block could not be carried: %v", lerr))
 	}
 	notes = append(notes, lnotes...)
+	// A cut moved the timeline a rip's embedded cue sheet indexes, as it moved
+	// the chapters'. Nothing here rewrites a sheet, so the tag stays off.
+	if cut != nil && tc.holds(CarryField, string(cueSheetKey)) {
+		if cerr := clearTag(ctx, outPath, cueSheetKey); cerr != nil {
+			notes = append(notes, fmt.Sprintf("the rip's cue sheet tag could not be left off: %v", cerr))
+		} else {
+			tc.leftOff(string(cueSheetKey), cueSheetReason)
+		}
+	}
+	if tc.JoinedTags > 0 {
+		// First, so the cap on the list cannot drop the one line that says
+		// whole streams' tags are missing.
+		notes = append([]string{joinedTagsNote(tc.JoinedTags, cut != nil)}, notes...)
+	}
 
 	if len(notes) > 0 {
 		lead := "metadata carried to %s with losses: %s"
@@ -210,6 +272,51 @@ func (c *Client) carryTags(ctx context.Context, srcPath, outPath, dest string, c
 	}
 	c.log.Debug("tag carry: metadata carried", "from", srcPath, "to", outPath)
 	return tc
+}
+
+// joinedTagsNote says the n streams joined into a source whose tags the output
+// lacks, in WaxFlow's words for its own outputs. A cut says more: the count is
+// the whole input's, since nothing states where a stream begins, and for the
+// same reason the tags carried are the one stream's a file's are read from,
+// though the cut may have kept another's audio.
+func joinedTagsNote(n int, cut bool) string {
+	streams := "a joined stream"
+	if n > 1 {
+		streams = fmt.Sprintf("%d joined streams", n)
+	}
+	if cut {
+		return "the tags of " + streams + " of the input were not read, and those carried are one stream's whatever the cut kept"
+	}
+	return "the tags of " + streams + " were not read"
+}
+
+// cueSheetKey is the tag a ripper embeds a rip's cue sheet under (EAC,
+// foobar2000 and CUETools do).
+const cueSheetKey tag.Key = "CUESHEET"
+
+// cueSheetReason is why a cut or a split leaves the tag off.
+const cueSheetReason = "not carried; the cue sheet indexes the whole rip, and the output holds part of it"
+
+// clearTag removes key from the file at path.
+func clearTag(ctx context.Context, path string, key tag.Key) error {
+	doc, err := waxlabel.ParseFile(ctx, path)
+	if err != nil {
+		return err
+	}
+	plan, err := doc.Edit().Clear(key).Prepare()
+	if err != nil {
+		return err
+	}
+	_, _, err = executeSaveBack(ctx, plan)
+	return err
+}
+
+// gainFamily reports whether k states a gain or what it was computed toward:
+// the ReplayGain and R128 gains and peaks, and the reference loudness
+// metaflac and loudgain write beside them. A copy whose loudness moved leaves
+// them all off, since a reference with no gain to read against says nothing.
+func gainFamily(k tag.Key) bool {
+	return tag.IsReplayGainKey(k) || tag.IsR128GainKey(k) || k == "REPLAYGAIN_REFERENCE_LOUDNESS"
 }
 
 // nothingToSay reports whether every piece of a transfer report is one the
@@ -517,47 +624,173 @@ func lyricTextDropNote(dropped int) string {
 	return fmt.Sprintf("%d timed lyric lines in LYRICS pointed at removed audio and were dropped", dropped)
 }
 
-// restoreOwnAudio writes back the own-audio tags the transfer excluded. It
-// exists for the whole-file packet copy, where the output's packets are the
-// input's and the excluded values still describe them exactly. dropGains
-// leaves the ReplayGain and R128 families out, for a copy whose loudness the
-// Opus header gain moved. It returns the keys it put back.
-func restoreOwnAudio(ctx context.Context, doc *waxlabel.Document, path string, src *waxlabel.Document, report waxlabel.TransferReport, dropGains bool) ([]string, string, error) {
+// restoreOwnAudio writes back the tags the transfer excluded that describe the
+// source's audio. It exists for the whole-file packet copy, where the output's
+// packets are the input's and those values still describe them exactly.
+// dropGains leaves the gain family out (gainFamily), for a copy whose
+// loudness the Opus header gain moved. What names a container is never put
+// back (ancestorStamp) and keeps the transfer's exclusion.
+//
+// It returns the keys the written file holds (restored) and an item for each
+// it does not (lost), dropped for the reason the write gave: the output is
+// read back, since a writer can take an edit and store none of it.
+func restoreOwnAudio(ctx context.Context, doc *waxlabel.Document, path string, src *waxlabel.Document, report waxlabel.TransferReport, dropGains bool) (restored []string, lost []CarryItem, note string, err error) {
 	var keys []tag.Key
 	for _, it := range report.Items {
-		if it.Kind != waxlabel.TransferField || it.Disposition != waxlabel.Excluded {
+		if it.Kind != waxlabel.TransferField || it.Disposition != waxlabel.Excluded || ancestorStamp(it.Key) {
 			continue
 		}
-		// WaxLabel's own predicates, the ones DescribesOwnAudio is built
-		// from, so the gain family cannot drift apart from the set the
-		// transfer excluded.
-		if dropGains && (tag.IsReplayGainKey(it.Key) || tag.IsR128GainKey(it.Key)) {
+		if dropGains && gainFamily(it.Key) {
 			continue
 		}
 		keys = append(keys, it.Key)
 	}
 	if len(keys) == 0 {
-		return nil, "", nil
+		return nil, nil, "", nil
 	}
 	d, err := docOrParse(ctx, doc, path)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
 	ed := d.Edit()
-	var restored []string
+	counts := map[tag.Key]int{}
 	for _, k := range keys {
 		if vals, ok := src.Get(k); ok {
 			ed.Set(k, vals...)
-			restored = append(restored, string(k))
+			counts[k] = len(vals)
 		}
 	}
 	plan, err := ed.Prepare()
 	if err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
-	_, note, err := executeSaveBack(ctx, plan)
+	out, sr, err := plan.Execute(ctx, waxlabel.SaveBack())
+	if err != nil && !sr.Committed {
+		return nil, nil, "", err
+	}
+	// A commit whose later step failed left the bytes in place
+	// (executeSaveBack), so the file is graded all the same.
 	if err != nil {
-		return nil, "", err
+		note = "a post-write step failed: " + err.Error()
 	}
-	return restored, note, nil
+	if out, err = docOrParse(ctx, out, path); err != nil {
+		return nil, nil, "", err
+	}
+	why := map[tag.Key]string{} // each key the output lacks, and the write's reason once found
+	for _, k := range keys {
+		if _, asked := counts[k]; !asked {
+			continue
+		}
+		if _, held := out.Get(k); held {
+			restored = append(restored, string(k))
+		} else {
+			why[k] = ""
+		}
+	}
+	// A discard that names lost keys alone is told by their items; any other
+	// stays in the note.
+	var other []waxlabel.Warning
+	for _, w := range plan.Report().Warnings {
+		told := waxlabel.IsDiscardWarning(w.Code) && len(w.Keys) > 0 && !slices.ContainsFunc(w.Keys, func(k tag.Key) bool {
+			_, lost := why[k]
+			return !lost
+		})
+		if !told {
+			other = append(other, w)
+			continue
+		}
+		for _, k := range w.Keys {
+			why[k] = w.Message
+		}
+	}
+	for _, k := range keys {
+		if reason, gone := why[k]; gone {
+			lost = append(lost, CarryItem{Kind: CarryField, Key: string(k), Count: counts[k], Disposition: DispositionDropped,
+				Reason: cmp.Or(reason, "the output format has no place for it")})
+		}
+	}
+	return restored, lost, joinSkip(discardNotes(other), note), nil
+}
+
+// channelMaskKey is the tag a FLAC states its speaker layout under where the
+// layout is not the one its channel count reads as. ffmpeg writes it on a 5.1
+// file with back speakers, and reads one without it as having side speakers.
+const channelMaskKey tag.Key = "WAVEFORMATEXTENSIBLE_CHANNEL_MASK"
+
+// channelMaskOn says what becomes of the source's channel mask tag on dst, an
+// output re-encoded or cut from it, where dst has the source's channel count:
+// restore is the tag to put back where dst states none, and stated reports
+// that dst already states the source's layout. An encode that folds the
+// channels down made the mask wrong, and WaxFlow's FLAC encoder writes one
+// itself for a layout that needs it; what is left to put back is a layout
+// FLAC takes for its own, 5.1 with back speakers, which the tag alone tells
+// from the side pair. WaxFlow's own outputs keep the tag by the same rule.
+func channelMaskOn(src, dst *waxlabel.Document) (restore []string, stated bool) {
+	vals, ok := src.Get(channelMaskKey)
+	if !ok || dst.Properties().First().Channels != src.Properties().First().Channels {
+		return nil, false
+	}
+	if have, has := dst.Get(channelMaskKey); has {
+		return nil, slices.EqualFunc(have, vals, sameMask)
+	}
+	return vals, false
+}
+
+// sameMask compares two channel masks as the numbers they spell: ffmpeg
+// writes 0xb where WaxFlow writes 0x000B.
+func sameMask(a, b string) bool {
+	parse := func(s string) (uint64, error) {
+		return strconv.ParseUint(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(s)), "0x"), 16, 64)
+	}
+	x, errA := parse(a)
+	y, errB := parse(b)
+	return errA == nil && errB == nil && x == y
+}
+
+// restoreChannelMask writes mask (channelMaskOn), which the transfer
+// excluded, onto the output at outPath, and reports whether the output holds
+// it once written.
+func restoreChannelMask(ctx context.Context, outPath string, mask []string) (bool, error) {
+	doc, err := waxlabel.ParseFile(ctx, outPath)
+	if err != nil {
+		return false, err
+	}
+	plan, err := doc.Edit().Set(channelMaskKey, mask...).Prepare()
+	if err != nil {
+		return false, err
+	}
+	out, _, err := executeSaveBack(ctx, plan)
+	if err != nil {
+		return false, err
+	}
+	if out, err = docOrParse(ctx, out, outPath); err != nil {
+		return false, err
+	}
+	_, held := out.Get(channelMaskKey)
+	return held, nil
+}
+
+// ancestorStamp reports whether k, a key the transfer excludes, names the
+// container an earlier copy of the audio was in rather than the audio: an
+// MP4's brands, handler and vendor, Android's muxer version, and the
+// statistics mkvmerge and MakeMKV keep of a Matroska track. No container
+// stores them as tags of its own; ffmpeg writes them into whatever it converts
+// such a file to, so on the source they already describe a file that is gone,
+// and a packet copy into yet another container has nothing to restore them
+// for. WaxLabel exports no predicate that tells them from the stamps of the
+// audio, so the names are its own, listed (tag.Key.DescribesOwnAudio's
+// container and statistics names).
+func ancestorStamp(k tag.Key) bool {
+	switch k {
+	case "MAJOR_BRAND", "MINOR_VERSION", "COMPATIBLE_BRANDS", "HANDLER_NAME", "VENDOR_ID", "COM.ANDROID.VERSION":
+		return true
+	}
+	name, eng := strings.CutSuffix(string(k), "-ENG")
+	switch name {
+	case "BPS", "DURATION", "NUMBER_OF_FRAMES", "NUMBER_OF_BYTES":
+		return true
+	case "SOURCE_ID":
+		return eng
+	}
+	return strings.HasPrefix(name, "_STATISTICS_")
 }

@@ -65,7 +65,8 @@ type Loudness struct {
 	// how much more the file declared than it held. The length holds through
 	// a hole and is restated for a file cut short, so Duration alone would
 	// call either read complete. A group's figure carries its members' totals
-	// and no rate.
+	// and no rate. It also carries the bytes of a stream behind the track that
+	// the measurement did not cover (waxflow.AnalyzeResult.UnplayedBytes).
 	Loss media.Loss
 	// Warnings is the input damage the measurement's read found, in the
 	// source's own terms (waxflow.AnalyzeResult.InputWarnings, folded by

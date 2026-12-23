@@ -171,6 +171,50 @@ func TestProcessChainedStreamSaysWhyItEncoded(t *testing.T) {
 	}
 }
 
+// A Matroska track can trim samples between its packets: an exact packet cut
+// writes such a trim at each join, and mkvmerge's append leaves one where it
+// joined two files. Only a copy into Matroska carries it, and only a walk of
+// the packets finds it, so a copy planned on the headers started and the
+// engine refused it part way, failing a request the encoder could deliver.
+// The copy is walked first: one nobody named falls back to the encoder and
+// says why, and one named is refused for what the file is.
+func TestProcessEncodesWhereAWalkFindsAnInnerTrim(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	c := newOfflineClient(t)
+	in := filepath.Join(dir, "cut.mka")
+	if _, err := c.Process(ctx, ProcessRequest{Input: opusFixture(t, c, dir, "src"), ProcessSpec: ProcessSpec{
+		Output: ToFile(in), Cut: &CutSpec{Ranges: []TimeRange{{Start: time.Second, End: 1500 * time.Millisecond}}, Mode: CutCopyExact},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	process := func(name string, spec ProcessSpec) (*Result, error) {
+		spec.Output = ToFile(filepath.Join(dir, name))
+		return c.Process(ctx, ProcessRequest{Input: in, ProcessSpec: spec})
+	}
+
+	if ok, err := c.CanCopy(ctx, in, filepath.Join(dir, "x.opus")); err != nil || ok {
+		t.Errorf("CanCopy into Ogg = %v, %v; want false", ok, err)
+	}
+	if ok, err := c.CanCopy(ctx, in, filepath.Join(dir, "x.mka")); err != nil || !ok {
+		t.Errorf("CanCopy into Matroska = %v, %v; want true", ok, err)
+	}
+	res, err := process("named.opus", ProcessSpec{Transcode: &TranscodeSpec{Format: FormatOpus}})
+	if err != nil {
+		t.Fatalf("a named opus into Ogg: %v", err)
+	}
+	if d := warningDetail(res, WarnCopyDecoded); !res.Transcoded || !strings.Contains(d, "already opus") || !strings.Contains(d, "middle of the stream") {
+		t.Errorf("Transcoded = %v, copy-decoded %q; want an encode that names the inner trim", res.Transcoded, d)
+	}
+	_, err = process("copy.opus", ProcessSpec{Transcode: &TranscodeSpec{Format: FormatCopy}})
+	if !errors.Is(err, ErrIncompatibleSpec) || !strings.Contains(err.Error(), "middle of the stream") || !strings.Contains(err.Error(), ".mka") {
+		t.Errorf("an explicit copy = %v, want ErrIncompatibleSpec naming the inner trim and the Matroska way out", err)
+	}
+	if res, err = process("copy.mka", ProcessSpec{Transcode: &TranscodeSpec{Format: FormatCopy}}); err != nil || res.Transcoded {
+		t.Errorf("a copy into Matroska = %+v, %v; want the packets copied", res, err)
+	}
+}
+
 // A file handed over as it is reports itself as the output it became: the
 // name it was delivered under and what its probe says, not the input's
 // extension and zeros.

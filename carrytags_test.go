@@ -683,3 +683,227 @@ func TestRemapChaptersOnTheDestination(t *testing.T) {
 		t.Errorf("remapChapters = %+v, want the mapped times as computed", got)
 	}
 }
+
+// A FLAC's channel mask tag says where its channels play, and FLAC reads 5.1
+// without it as the side pair: ffmpeg writes it for back speakers. WaxLabel
+// leaves it off a transfer with the encoder's stamps, so a re-encode that
+// keeps the channels puts it back, and one that folds them down does not.
+func TestCarryTagsKeepsAFLACsChannelMaskThroughAReEncode(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	c := newOfflineClient(t)
+	wav := filepath.Join(dir, "in.wav")
+	if err := os.WriteFile(wav, mediatest.MaskedWAV(2, 6, 0x3F), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	in := filepath.Join(dir, "in.flac")
+	if _, err := c.Process(ctx, ProcessRequest{Input: wav, ProcessSpec: ProcessSpec{Output: ToFile(in), Transcode: &TranscodeSpec{Format: FormatFLAC}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mediatest.TagFile(ctx, in, string(channelMaskKey), "0x3f", "TITLE", "Surround"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		spec ProcessSpec
+		want []string
+		disp CarryDisposition
+	}{
+		{"kept.flac", ProcessSpec{Transcode: &TranscodeSpec{Format: FormatFLAC, Force: true}}, []string{"0x3f"}, DispositionCarried},
+		{"cut.flac", ProcessSpec{Transcode: &TranscodeSpec{Format: FormatFLAC},
+			Cut: &CutSpec{Ranges: []TimeRange{{Start: 500 * time.Millisecond, End: time.Second}}}}, []string{"0x3f"}, DispositionCarried},
+		{"folded.flac", ProcessSpec{Transcode: &TranscodeSpec{Format: FormatFLAC, Force: true}, Downmix: true, Channels: LayoutStereo}, nil, DispositionExcluded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := filepath.Join(dir, tc.name)
+			tc.spec.Output = ToFile(out)
+			res, err := c.Process(ctx, ProcessRequest{Input: in, ProcessSpec: tc.spec})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v, _ := parseOutput(t, out).Get(channelMaskKey); !slices.Equal(v, tc.want) {
+				t.Errorf("output channel mask = %q, want %q", v, tc.want)
+			}
+			if it := carryItem(t, res.TagCarry, CarryField, string(channelMaskKey)); it.Disposition != tc.disp {
+				t.Errorf("TagCarry channel mask = %+v, want %v", it, tc.disp)
+			}
+			if hasWarning(res, WarnTagCarry) {
+				t.Errorf("the carry warned: %+v", res.Warnings)
+			}
+		})
+	}
+
+	// A layout FLAC does not take for its own is stated by the encoder, in
+	// its own spelling, and the carry reports the tag as the output holds it.
+	t.Run("stated by the encoder", func(t *testing.T) {
+		quadWAV := filepath.Join(dir, "quad.wav")
+		if err := os.WriteFile(quadWAV, mediatest.MaskedWAV(2, 4, 0x107), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		quad := filepath.Join(dir, "quad.flac")
+		if _, err := c.Process(ctx, ProcessRequest{Input: quadWAV, ProcessSpec: ProcessSpec{Output: ToFile(quad), Transcode: &TranscodeSpec{Format: FormatFLAC}}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := mediatest.TagFile(ctx, quad, string(channelMaskKey), "0x107", "TITLE", "Quad"); err != nil {
+			t.Fatal(err)
+		}
+		out := filepath.Join(dir, "quad-out.flac")
+		res, err := c.Process(ctx, ProcessRequest{Input: quad, ProcessSpec: ProcessSpec{Output: ToFile(out), Transcode: &TranscodeSpec{Format: FormatFLAC, Force: true}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v, _ := parseOutput(t, out).Get(channelMaskKey); len(v) != 1 || !sameMask(v[0], "0x107") {
+			t.Errorf("output channel mask = %q, want the 4.0 layout", v)
+		}
+		if it := carryItem(t, res.TagCarry, CarryField, string(channelMaskKey)); it.Disposition != DispositionCarried {
+			t.Errorf("TagCarry channel mask = %+v, want carried: the output holds it", it)
+		}
+	})
+}
+
+// A rip's embedded cue sheet indexes the whole rip, so a cut that moves the
+// timeline leaves it off and says so, where a re-encode of the whole rip keeps
+// it: carried through a cut it listed tracks past the end of the output.
+func TestCarryTagsLeavesARipsCueSheetOffACut(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	c := newOfflineClient(t)
+	wav := filepath.Join(dir, "rip.wav")
+	if err := os.WriteFile(wav, mediatest.SineWAV(6, 2), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rip := filepath.Join(dir, "rip.flac")
+	if _, err := c.Process(ctx, ProcessRequest{Input: wav, ProcessSpec: ProcessSpec{Output: ToFile(rip), Transcode: &TranscodeSpec{Format: FormatFLAC}}}); err != nil {
+		t.Fatal(err)
+	}
+	sheet := "FILE \"rip.flac\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    INDEX 01 00:04:00\n"
+	if err := mediatest.TagFile(ctx, rip, string(cueSheetKey), sheet, "ALBUM", "An Album"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		cut  *CutSpec
+		kept bool
+	}{
+		{"cut.flac", &CutSpec{Ranges: []TimeRange{{Start: 0, End: 2500 * time.Millisecond}}}, false},
+		{"whole.flac", nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := filepath.Join(dir, tc.name)
+			res, err := c.Process(ctx, ProcessRequest{Input: rip, ProcessSpec: ProcessSpec{
+				Output: ToFile(out), Transcode: &TranscodeSpec{Format: FormatFLAC, Force: true}, Cut: tc.cut,
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc := parseOutput(t, out)
+			if _, ok := doc.Get(cueSheetKey); ok != tc.kept {
+				t.Errorf("output holds the cue sheet: %v, want %v", ok, tc.kept)
+			}
+			if v, _ := doc.Get(tag.Album); !slices.Equal(v, []string{"An Album"}) {
+				t.Errorf("output ALBUM = %q, want it carried", v)
+			}
+			want := DispositionExcluded
+			if tc.kept {
+				want = DispositionCarried
+			}
+			if it := carryItem(t, res.TagCarry, CarryField, string(cueSheetKey)); it.Disposition != want || (it.Reason == "") != tc.kept {
+				t.Errorf("TagCarry cue sheet = %+v, want %v", it, want)
+			}
+		})
+	}
+}
+
+// The line that says whole streams' tags went unread leads the carry's notes,
+// so the cap on the list never drops it behind a tag-heavy file's own losses.
+func TestCarryTagsLeadsWithTheUnreadStreams(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	c := newOfflineClient(t)
+	var links [][]byte
+	for i, title := range []string{"Song A", "Song B"} {
+		p := toneFixture(t, c, dir, title+".ogg", FormatVorbis)
+		doc, err := waxlabel.ParseFile(ctx, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ed := doc.Edit().Set(tag.Title, title)
+		if i == 0 {
+			// A back cover, whose role MP4 does not keep: a loss of the rip's own.
+			png := mediatest.PNGBytes(mediatest.SolidCover(32, 32, color.RGBA{B: 200, A: 255}))
+			ed.AddPicture(waxlabel.Picture{Type: waxlabel.PicBackCover, MIME: "image/png", Data: png})
+		}
+		plan, err := ed.Prepare()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := plan.Execute(ctx, waxlabel.SaveBack()); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		links = append(links, b)
+	}
+	chain, err := mediatest.ChainOgg(links...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := filepath.Join(dir, "rip.ogg")
+	if err := os.WriteFile(in, chain, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out := filepath.Join(dir, "rip.m4a")
+	res, err := c.Process(ctx, ProcessRequest{Input: in, ProcessSpec: ProcessSpec{Output: ToFile(out), Transcode: &TranscodeSpec{Format: FormatAAC}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := warningDetail(res, WarnTagCarry)
+	unread, picture := strings.Index(d, "the tags of a joined stream were not read"), strings.Index(d, "1 picture downgraded")
+	if unread < 0 || picture < 0 || unread > picture {
+		t.Errorf("tag-carry-incomplete = %q, want the unread stream ahead of the picture's loss", d)
+	}
+}
+
+// An Opus copy whose loudness the header gain moved leaves off the gains and
+// the reference loudness they were computed toward, which says nothing
+// without them; a plain copy keeps all of it.
+func TestCarryTagsHeaderGainLeavesTheReferenceLoudnessOff(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	c := newOfflineClient(t)
+	src := opusFixture(t, c, dir, "src")
+	if err := mediatest.TagFile(ctx, src, "TITLE", "A Song", "REPLAYGAIN_TRACK_GAIN", "-3.00 dB",
+		"REPLAYGAIN_REFERENCE_LOUDNESS", "89.0 dB", "REPLAYGAIN_TRACK_RANGE", "7.50 dB"); err != nil {
+		t.Fatal(err)
+	}
+
+	out := filepath.Join(dir, "norm.opus")
+	res, err := c.Process(ctx, ProcessRequest{Input: src, ProcessSpec: ProcessSpec{
+		Output: ToFile(out), Transcode: &TranscodeSpec{Format: FormatOpus},
+		Loudness: &LoudnessSpec{Mode: LoudnessApply, Target: -20},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Transcoded || !res.Loudness.HeaderGain {
+		t.Fatalf("Transcoded=%v HeaderGain=%v, want a header-gain copy", res.Transcoded, res.Loudness.HeaderGain)
+	}
+	doc := parseOutput(t, out)
+	for _, k := range []tag.Key{tag.ReplayGainTrackGain, "REPLAYGAIN_REFERENCE_LOUDNESS"} {
+		if v, ok := doc.Get(k); ok {
+			t.Errorf("output %s = %q, want it left off: the loudness moved", k, v)
+		}
+		if it := carryItem(t, res.TagCarry, CarryField, string(k)); it.Disposition != DispositionExcluded {
+			t.Errorf("TagCarry %s = %+v, want excluded", k, it)
+		}
+	}
+	// The range a scan measured does not move with a gain.
+	if v, _ := doc.Get("REPLAYGAIN_TRACK_RANGE"); !slices.Equal(v, []string{"7.50 dB"}) {
+		t.Errorf("output REPLAYGAIN_TRACK_RANGE = %q, want it kept", v)
+	}
+}

@@ -765,6 +765,17 @@ type Result struct {
 	// input to count; see InputLoss.
 	InputLoss *InputLoss
 
+	// UnplayedBytes counts the bytes a local input goes on for behind the end
+	// of its audio track, in a stream that does not play on from it: a
+	// chained Ogg file, as a rip of a radio stream is, whose later link is of
+	// another codec, or of a format that does not convert to the first
+	// link's. None of that stream was delivered or measured, and it is
+	// counted in bytes because nothing decoded it. The input is not damaged,
+	// so the count is apart from InputLoss; the WarnInputNote detail leads
+	// with it. Zero for every other input, and for a cut that removes the end
+	// of the track.
+	UnplayedBytes int64
+
 	// Metadata contains extended video metadata when ProcessSpec.IncludeMetadata
 	// is set. It is nil otherwise.
 	Metadata *VideoMetadata
@@ -970,8 +981,9 @@ const (
 	// WarnTagCarry reports that a local process could not carry all of the
 	// input's embedded metadata onto the output: an item was dropped or
 	// downgraded by the output format, chapters were dropped because a cut
-	// changed the timeline, or the carry write failed. Detail names what was
-	// lost.
+	// changed the timeline, streams joined into the input hold tags that were
+	// not read ([TagCarry.JoinedTags]), or the carry write failed. Detail
+	// names what was lost.
 	WarnTagCarry
 	// WarnImplicitDownmix reports that the encoder folded channels the request
 	// never asked to lose, because the output format cannot hold the source
@@ -1040,7 +1052,10 @@ const (
 	// WarnInputNote relays what the engine did with a local input that is not
 	// damaged, in its own words: a stream it ignored, a chapter list it capped
 	// at its own limit, a timeline it rescaled, a band its decoder does not
-	// synthesize, a delay field it declined to apply. None of it is damage,
+	// synthesize, a delay field it declined to apply. Detail leads with how
+	// far the file goes on in a stream that does not play on from its track
+	// (a chained Ogg rip whose later link is of another codec), where it
+	// does; [Result.UnplayedBytes] carries that count. None of it is damage,
 	// which is why it is not [WarnInputDamage]: the file is well formed and
 	// plays, and a listener who wants to know why the output is not quite the
 	// input's shape reads it here. Only local processing raises it.

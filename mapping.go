@@ -823,7 +823,7 @@ func warnInputDamage(em *emitter, pres pipeline.Result) {
 	if note := inputDamageNote(pres.SourceWarnings); note != "" {
 		em.warn(WarnInputDamage, note)
 	}
-	if note := inputNote(pres.SourceNotes); note != "" {
+	if note := inputNote(pres.SourceLoss.LeadNotes(pres.SourceNotes)); note != "" {
 		em.warn(WarnInputNote, note)
 	}
 }

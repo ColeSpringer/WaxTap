@@ -85,7 +85,11 @@ local file, `transcode` and `normalize` also a directory (`-r` recurses), and
   Processing a local file carries its tags, cover art, chapters, and lyrics to
   the output, those of a legacy tag the file's own tags lack included (an
   ID3v1 tag, or an ID3v2 tag ahead of a FLAC), and reports whatever the new
-  format cannot hold.
+  format cannot hold. Files joined end to end, MP3 chapters or the songs of a
+  chained Ogg radio recording, play on as one file and carry one stream's
+  tags; the run counts the streams whose tags it did not read. A chained
+  recording's link in another codec does not play, and the run counts its
+  bytes.
 - Playlists and channels: `--download-archive` (yt-dlp compatible) skips what
   an earlier run fetched. `--concurrency`, `--sleep-interval`, `--max-items`,
   and `--max-downloads` pace and bound a run. `--output-template` names files

@@ -446,6 +446,95 @@ func TestSplitCarriesTheRipsOwnMetadata(t *testing.T) {
 	}
 }
 
+// A ripper embeds the sheet in a tag of the rip. It indexes the whole rip, so
+// no piece carries it, and the carry says it was left off.
+func TestSplitLeavesTheRipsCueSheetTagOffThePieces(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	c := newOfflineClient(t)
+	wav := splitRip(t, dir, "src.wav")
+	rip := filepath.Join(dir, "rip.flac")
+	if _, err := c.Process(ctx, ProcessRequest{Input: wav, ProcessSpec: ProcessSpec{
+		Output: ToFile(rip), Transcode: &TranscodeSpec{Format: FormatFLAC},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mediatest.TagFile(ctx, rip, "CUESHEET", splitSheet, "COMPOSER", "A Composer"); err != nil {
+		t.Fatal(err)
+	}
+
+	plan, err := c.PlanSplit(ctx, rip, []byte(splitSheet))
+	if err != nil {
+		t.Fatal(err)
+	}
+	outs := []string{filepath.Join(dir, "1.flac"), filepath.Join(dir, "2.flac"), filepath.Join(dir, "3.flac")}
+	res, err := c.Split(ctx, plan, outs, TranscodeSpec{Format: FormatFLAC})
+	if err != nil {
+		t.Fatalf("Split: %v", err)
+	}
+	for i, out := range outs {
+		doc := parseOutput(t, out)
+		if v, ok := doc.Get(cueSheetKey); ok {
+			t.Errorf("piece %d CUESHEET = %.40q..., want the whole rip's sheet left off", i+1, v)
+		}
+		if v, _ := doc.Get(tag.Composer); !slices.Equal(v, []string{"A Composer"}) {
+			t.Errorf("piece %d COMPOSER = %q, want it carried from the rip", i+1, v)
+		}
+		if it := carryItem(t, res.TagCarry[i], CarryField, string(cueSheetKey)); it.Disposition != DispositionExcluded || it.Reason == "" {
+			t.Errorf("piece %d TagCarry CUESHEET = %+v, want excluded with its reason", i+1, it)
+		}
+	}
+	if hasWarningIn(res.Warnings, WarnTagCarry) {
+		t.Errorf("the sheet left off warned: %+v", res.Warnings)
+	}
+}
+
+// The carry writes the rip's own fields and the sheet's then stand in their
+// place, so the piece's report says each of those was left off, not carried:
+// the title and number the sheet replaces, and the ISRC it leaves empty.
+func TestSplitReportsTheFieldsTheSheetReplaces(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	c := newOfflineClient(t)
+	wav := splitRip(t, dir, "src.wav")
+	rip := filepath.Join(dir, "rip.flac")
+	if _, err := c.Process(ctx, ProcessRequest{Input: wav, ProcessSpec: ProcessSpec{
+		Output: ToFile(rip), Transcode: &TranscodeSpec{Format: FormatFLAC},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mediatest.TagFile(ctx, rip, "TITLE", "Whole Disc", "ISRC", "ZZZZZ0000000", "TRACKNUMBER", "1", "TRACKTOTAL", "1",
+		"ARTIST", "Test Performer", "COMPOSER", "A Composer"); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := c.PlanSplit(ctx, rip, []byte(splitSheet))
+	if err != nil {
+		t.Fatal(err)
+	}
+	outs := []string{filepath.Join(dir, "1.flac"), filepath.Join(dir, "2.flac"), filepath.Join(dir, "3.flac")}
+	res, err := c.Split(ctx, plan, outs, TranscodeSpec{Format: FormatFLAC})
+	if err != nil {
+		t.Fatalf("Split: %v", err)
+	}
+	for i, want := range []map[tag.Key]CarryDisposition{
+		// Track 1 keeps the rip's number, 1, and its artist, the disc's performer.
+		{tag.Title: DispositionExcluded, tag.ISRC: DispositionExcluded, tag.TrackNumber: DispositionCarried, tag.TrackTotal: DispositionExcluded,
+			tag.Artist: DispositionCarried, tag.Composer: DispositionCarried},
+		// Track 2 has a guest performer and an ISRC of its own.
+		{tag.Title: DispositionExcluded, tag.ISRC: DispositionExcluded, tag.TrackNumber: DispositionExcluded, tag.TrackTotal: DispositionExcluded,
+			tag.Artist: DispositionExcluded, tag.Composer: DispositionCarried},
+	} {
+		for k, disp := range want {
+			if it := carryItem(t, res.TagCarry[i], CarryField, string(k)); it.Disposition != disp || (disp == DispositionExcluded) != (it.Reason != "") {
+				t.Errorf("piece %d TagCarry %s = %+v, want %v", i+1, k, it, disp)
+			}
+		}
+	}
+	if v, _ := parseOutput(t, outs[0]).Get(tag.ISRC); len(v) != 0 {
+		t.Errorf("piece 1 ISRC = %q, want none: the sheet gives it none", v)
+	}
+}
+
 // A piece is one span of the rip, so the rip's chapters land on the piece's
 // own timeline: shifted to it, and dropped where the piece does not hold them.
 // Carried as they stand they would point at disc positions.

@@ -398,7 +398,7 @@ func emitAlbumMeasure(env *appEnv, inputs []string, res *waxtap.AlbumLoudnessRes
 			Tracks        []albumTrackJSON `json:"tracks"`
 			Warnings      []warningJSON    `json:"warnings,omitempty"`
 			Notes         []noteJSON       `json:"notes,omitempty"`
-		}{schemaVersion, albumInfoJSON(res.Album), albumTracksJSON(inputs, res.PerTrack, nil, nil, res.InputLoss), warns, env.notesJSON()})
+		}{schemaVersion, albumInfoJSON(res.Album), albumTracksJSON(inputs, res.PerTrack, nil, nil, res.InputLoss, res.UnplayedBytes), warns, env.notesJSON()})
 	}
 	// A measurement runs without an event stream, so its warnings surface here
 	// rather than through the progress renderer, as the processing path's do.
@@ -437,7 +437,7 @@ func emitAlbumProcess(env *appEnv, inputs []string, res *waxtap.AlbumProcessResu
 			Tracks          []albumTrackJSON  `json:"tracks"`
 			Warnings        []warningJSON     `json:"warnings,omitempty"`
 			Notes           []noteJSON        `json:"notes,omitempty"`
-		}{schemaVersion, albumInfoJSON(res.Album), jsonFloat(res.GainDB), res.LoudnessApplied, res.HeaderGain, delivered, albumTracksJSON(inputs, res.PerTrack, res.Outputs, res.TagCarry, res.InputLoss), warns, env.notesJSON()})
+		}{schemaVersion, albumInfoJSON(res.Album), jsonFloat(res.GainDB), res.LoudnessApplied, res.HeaderGain, delivered, albumTracksJSON(inputs, res.PerTrack, res.Outputs, res.TagCarry, res.InputLoss, res.UnplayedBytes), warns, env.notesJSON()})
 	}
 	// Album processing runs without an event stream, so carry warnings surface
 	// here rather than through the progress renderer.
@@ -539,13 +539,16 @@ type albumTrackJSON struct {
 	TagCarry       *tagCarryJSON `json:"tagCarry,omitempty"`
 	// InputLoss counts what the track's input lost; see inputLossJSON.
 	InputLoss *inputLossJSON `json:"inputLoss,omitempty"`
+	// UnplayedBytes is as resultJSON's.
+	UnplayedBytes int64 `json:"unplayedBytes,omitempty"`
 }
 
 // albumTracksJSON renders the per-track rows. outputs and carries are nil for
 // a measurement, which writes nothing and carries nothing. losses is each
 // track's count of what its input lost, a nil entry for a track that lost
-// nothing.
-func albumTracksJSON(inputs []string, perTrack []waxtap.LoudnessInfo, outputs []string, carries []*waxtap.TagCarry, losses []*waxtap.InputLoss) []albumTrackJSON {
+// nothing, and unplayed how far each track's input goes on in a stream that
+// does not play.
+func albumTracksJSON(inputs []string, perTrack []waxtap.LoudnessInfo, outputs []string, carries []*waxtap.TagCarry, losses []*waxtap.InputLoss, unplayed []int64) []albumTrackJSON {
 	out := make([]albumTrackJSON, len(perTrack))
 	for i, l := range perTrack {
 		out[i] = albumTrackJSON{Input: displayPath(inputs[i]), IntegratedLUFS: jsonFloat(l.IntegratedLUFS)}
@@ -557,6 +560,9 @@ func albumTracksJSON(inputs []string, perTrack []waxtap.LoudnessInfo, outputs []
 		}
 		if i < len(losses) {
 			out[i].InputLoss = inputLossToJSON(losses[i])
+		}
+		if i < len(unplayed) {
+			out[i].UnplayedBytes = unplayed[i]
 		}
 	}
 	return out

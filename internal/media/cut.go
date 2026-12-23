@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -208,11 +209,16 @@ type CutResult struct {
 	Levels Levels
 	// InputWarnings is the input damage the read found, complete as of the
 	// end of the write; see Result.InputWarnings. A cut reads only the spans
-	// it keeps, so damage inside a removed span stays unreported here.
+	// it keeps, so damage inside a removed span stays unreported here. What
+	// opening the file finds is reported whatever the spans: an Ogg file cut
+	// short in its last page says so when it is opened.
 	InputWarnings []string
 	// Loss is the engine's count of what the kept spans lost; see Result.Loss.
 	// A hole inside a removed span is not in it, and a truncation only when
-	// the last span runs to the end of the source.
+	// the last span runs to the end of the source. Its two counts of a whole
+	// source are not a cut's to trust: a decoded cut of several spans adds the
+	// joined streams up once a span, and a packet cut states no unplayed
+	// stream, so the pipeline takes both from its measurement.
 	Loss Loss
 	// Keeps are the spans the output really holds, on the source timeline. A
 	// packet copy snaps each interior join inward to the packet grid and
@@ -669,11 +675,12 @@ func (r *Runner) openComposed(ctx context.Context, input string, src container.S
 			return waxflow.SliceMeasured(ctx, m, held, from, to)
 		}}
 	}
-	xfade := int64(0)
+	// The engine takes a crossfade per seam; a cut fades every one alike.
+	var fades []int64
 	if crossfade > 0 {
-		xfade = samplesOf(crossfade, rate)
+		fades = slices.Repeat([]int64{samplesOf(crossfade, rate)}, len(members)-1)
 	}
-	return waxflow.Concat(members, waxflow.ConcatOptions{Crossfade: xfade})
+	return waxflow.Concat(members, waxflow.ConcatOptions{Crossfades: fades})
 }
 
 // OpenComposed opens the cut-composed Media for measurement (loudness), without

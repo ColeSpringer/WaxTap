@@ -186,7 +186,11 @@ type Result struct {
 	// ran, at that file's rate; the measurement's for a measure-only run and
 	// for a header-gain copy, whose short-decode note is judged against the
 	// measurement; else what opening the file settled, for a run that read
-	// nothing. Zero for an input that lost nothing by either count.
+	// nothing. It carries the read's two counts of an input that is whole too:
+	// the bytes of a stream behind the track that did not play, which lead
+	// SourceNotes when the caller words them (media.Loss.LeadNotes), and the
+	// joined streams whose tags nothing reads. Zero for an input the result
+	// holds all of.
 	SourceLoss media.Loss
 	// SourceNotes are the engine's remarks on an input that is not damaged
 	// (media.ProbeResult.Notes): what it did with a well-formed file. The
@@ -392,6 +396,11 @@ func Run(ctx context.Context, r *media.Runner, input, output string, spec Spec, 
 			damage := ""
 			if notes := short.Lead(probe.Warnings); len(notes) > 0 {
 				damage = "; " + strings.Join(notes[:min(len(notes), 3)], "; ")
+			}
+			// Ranges timed against the whole recording fall past a track
+			// that ends where the file goes on in a stream it does not play.
+			if note := short.UnplayedNote(); note != "" {
+				damage += "; " + note
 			}
 			return Result{}, fmt.Errorf("%w: cut ranges %s do not intersect the media (duration %s%s)",
 				waxerr.ErrIncompatibleSpec, formatRanges(spec.Remove), total.Round(time.Second), damage)
@@ -807,6 +816,17 @@ func Run(ctx context.Context, r *media.Runner, input, output string, spec Spec, 
 			res.CutDeclined = cres.Declined
 			res.Levels = cres.Levels
 			res.SourceLoss = cres.Loss
+			if source.Samples > 0 {
+				// The measurement's walk of the whole source counted these
+				// once. A decoded cut opens the source once a kept span, and
+				// the engine adds the spans' counts of joined streams up as
+				// it does for members that are files of their own; a packet
+				// cut's result states no stream behind the track's end.
+				res.SourceLoss.JoinedTags = short.JoinedTags
+				if keeps[len(keeps)-1].End >= total {
+					res.SourceLoss.UnplayedBytes = short.UnplayedBytes
+				}
+			}
 			res.SourceWarnings = mergeSourceWarnings(res.SourceWarnings, cres.InputWarnings)
 			// A copy cut that fell back to a re-encode (the packet copy declined;
 			// res.CutDeclined says why) reports the encode it actually produced.
