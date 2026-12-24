@@ -64,9 +64,11 @@ local file, `transcode` and `normalize` also a directory (`-r` recurses), and
   formats, plus WMA and Musepack, which are decode-only.
 - Cuts: `--cut-range START-END` removes a span and repeats. `--cut-mode smart`,
   the default, copies packets when the codec allows it (Opus, AAC), which costs
-  up to one frame, about 20 ms, at each interior join. `accurate` decodes for
-  exact cuts, `copy` refuses to decode, and `copy-exact` makes the tail of each
-  join exact on a `.mka` or `.webm` output. `--crossfade` blends each join.
+  up to one frame, about 20 ms, at each interior join. A chained Opus
+  recording copies when the cut stays inside one of its songs. `accurate`
+  decodes for exact cuts, `copy` refuses to decode, and `copy-exact` makes the
+  tail of each join exact on a `.mka` or `.webm` output. `--crossfade` blends
+  each join.
 - Loudness: EBU R128. `--normalize` on a download, or `waxtap normalize`, aims
   for -14 LUFS (`--loudness-target`). `--peak-mode cap`, the default, holds the
   true peak under -1 dBTP without limiting, so a loud master can land short of
@@ -87,9 +89,11 @@ local file, `transcode` and `normalize` also a directory (`-r` recurses), and
   ID3v1 tag, or an ID3v2 tag ahead of a FLAC), and reports whatever the new
   format cannot hold. Files joined end to end, MP3 chapters or the songs of a
   chained Ogg radio recording, play on as one file and carry one stream's
-  tags; the run counts the streams whose tags it did not read. A chained
-  recording's link in another codec does not play, and the run counts its
-  bytes.
+  tags; the run counts the streams whose tags it did not read, and its summary
+  (`joinedStreams` under `--json`) says where each one starts. A cut that keeps
+  one of them carries that one's tags, and so does each piece of a split. A
+  chained recording's link in another codec does not play, and the run counts
+  its bytes.
 - Playlists and channels: `--download-archive` (yt-dlp compatible) skips what
   an earlier run fetched. `--concurrency`, `--sleep-interval`, `--max-items`,
   and `--max-downloads` pace and bound a run. `--output-template` names files

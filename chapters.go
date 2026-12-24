@@ -34,6 +34,33 @@ func (c *appliedCut) removed(t time.Duration) bool {
 	return true
 }
 
+// kept is how much of the source span r the cut keeps.
+func (c *appliedCut) kept(r cutrange.Range) time.Duration {
+	var n time.Duration
+	for _, k := range c.keeps {
+		n += cutrange.Range{Start: max(k.Start, r.Start), End: min(k.End, r.End)}.Duration()
+	}
+	return n
+}
+
+// on is the cut as the timeline of r sees it, a stream of the source whose own
+// metadata counts from its first sample. A keep ahead of the stream lands below
+// zero, where it still moves what follows it. One that starts within a
+// millisecond of the stream starts with it, since a cut point may be read off
+// where a result says the stream starts, rounded, and a line at 0:00 is not lost
+// to that.
+func (c *appliedCut) on(r cutrange.Range) *appliedCut {
+	keeps := slices.Clone(c.keeps)
+	for i := range keeps {
+		keeps[i].Start -= r.Start
+		keeps[i].End -= r.Start
+		if keeps[i].Start > 0 && keeps[i].Start < time.Millisecond {
+			keeps[i].Start = 0
+		}
+	}
+	return &appliedCut{keeps: keeps, crossfade: c.crossfade, total: r.Duration()}
+}
+
 // appliedCutFrom extracts the cut a pipeline run applied, or nil when the
 // delivered timeline matches the source.
 func appliedCutFrom(pres pipeline.Result) *appliedCut {
@@ -92,6 +119,9 @@ func remapChaptersOn(chs []waxlabel.Chapter, cut *appliedCut, dst chapterDest) [
 	slices.SortStableFunc(chs, func(a, b waxlabel.Chapter) int { return cmp.Compare(a.Start, b.Start) })
 	out := make([]waxlabel.Chapter, 0, len(chs))
 	outEnd := cutrange.OutputDuration(cut.keeps, cut.crossfade)
+	// Where the output leaves what the chapters are of: at its own end, but for
+	// a joined file with another behind it (appliedCut.on).
+	left := cutrange.MapTime(cut.keeps, cut.crossfade, cut.total)
 	lastRuns := false
 	for i, ch := range chs {
 		end := ch.End
@@ -103,7 +133,7 @@ func remapChaptersOn(chs []waxlabel.Chapter, cut *appliedCut, dst chapterDest) [
 			}
 		}
 		ms := cutrange.MapTime(cut.keeps, cut.crossfade, ch.Start)
-		me := cutrange.MapTime(cut.keeps, cut.crossfade, end)
+		me := min(cutrange.MapTime(cut.keeps, cut.crossfade, end), left)
 		// Only content inside the source is the cut's to remove: a span that
 		// maps to nothing was removed; a point mark went with its instant.
 		content := min(end, cut.total) > ch.Start
@@ -119,8 +149,12 @@ func remapChaptersOn(chs []waxlabel.Chapter, cut *appliedCut, dst chapterDest) [
 		// it gone with the audio between it and the end.
 		lastRuns = ch.End > 0 && dst.srcEnd > 0 && (runsToEnd(ch.End, dst.srcEnd) || runsToEnd(me, outEnd))
 	}
-	if lastRuns {
-		out[len(out)-1].End = 0
+	switch n := len(out) - 1; {
+	case n >= 0 && outEnd-left >= time.Millisecond:
+		// Open, it would run on over the file behind.
+		out[n].End = cmp.Or(out[n].End, left)
+	case lastRuns:
+		out[n].End = 0
 	}
 	return out
 }

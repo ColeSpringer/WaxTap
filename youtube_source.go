@@ -1489,11 +1489,9 @@ func (c *Client) produce(ctx context.Context, req Request, id, jobDir, pipeOut s
 	}
 	warnEmptyCut(em, req.Cut, pres, len(sbRanges) > 0)
 	warnRendered(em, req.ProcessSpec, pres)
-	// Input damage and an empty input are deliberately not reported here: a
-	// YouTube container either probes exactly or fails outright, so the only
-	// thing either could describe is a delivery of ours that came up short or
-	// arrived with nothing in it, which is our failure to raise as one and not
-	// the user's input to warn about.
+	// An empty delivery is deliberately not reported here: it is our failure to
+	// raise as one and not the user's input to warn about.
+	warnDownloadDamage(em, pres)
 	warnLoudnessUnmeasurable(em, pres)
 
 	deliver := pres.OutputPath
@@ -1510,6 +1508,9 @@ func (c *Client) produce(ctx context.Context, req Request, id, jobDir, pipeOut s
 		explicit = cutRanges(req.Cut.Ranges)
 	}
 	res := newProcessResult(SourceYouTube, pres, a.sourceFormat(), loudnessTarget(req.Loudness))
+	if pres.SourceLoss.LostSamples > 0 {
+		res.InputLoss = inputLossOf(pres.SourceLoss)
+	}
 	// Nothing written (a measure-only run, or a delivery the keep rule found
 	// already is the output) hands the delivery over as it arrived, named as
 	// the caller asked.

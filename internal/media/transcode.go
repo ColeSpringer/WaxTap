@@ -35,7 +35,7 @@ type Spec struct {
 // A container that carries its end trim on the last packet rather than in
 // its headers (Matroska, waxflow.StatesTrimsPerPacket) states no Padding
 // until a walk has reached that packet. A copy out of one into any other
-// container is walked before it is planned (settleInnerTrims), so the trim
+// container is walked before it is planned (settleForCopy), so the trim
 // reported there is the whole of it; where that walk fails the copy reports
 // the delay alone, what the source states opened.
 type Trim struct{ Delay, Padding int64 }
@@ -59,9 +59,9 @@ type Result struct {
 	// Loss is the engine's own count of what the source lost that the
 	// output's length does not show: silence written where damage took the
 	// audio, and what the source declared past its end; and, of a source that
-	// is whole, the stream behind its track that did not play and the joined
-	// streams whose tags nothing reads. Zero for a source the output holds all
-	// of; see Loss.
+	// is whole, the stream behind its track that did not play and the streams
+	// joined into it. Zero for a source of one stream that the output holds
+	// all of; see Loss.
 	Loss Loss
 	// TrimDropped is the source's gapless trim a copy could not carry: the
 	// output container states none, so those samples play as audio. Zero
@@ -162,6 +162,9 @@ func (r *Runner) Transcode(ctx context.Context, input, output string, spec Spec)
 			return Result{}, classifyEngineError(err, input, output)
 		}
 		levels, found, loss = levelsOf(tres), sourceWarnings(tres.InputWarnings), lossOf(tres)
+		if note := loss.BehindNote(); note != "" {
+			found = append([]string{note}, found...)
+		}
 	}
 
 	if err := staged.Commit(); err != nil {
@@ -242,7 +245,7 @@ func (r *Runner) remux(ctx context.Context, src container.Source, input, output 
 	if !ok {
 		return nil, Loss{}, Trim{}, remuxDeclined(track.Codec)
 	}
-	if track, err = r.settleInnerTrims(ctx, demux, info, track, opts.Container); err != nil {
+	if track, err = r.settleForCopy(ctx, demux, info, track, opts.Container); err != nil {
 		return nil, Loss{}, Trim{}, err
 	}
 	// Ask before running: the engine declines a copy the stream's own shape
@@ -282,50 +285,60 @@ func copyOptions(track container.Track, output string) (opts waxflow.TranscodeOp
 	return waxflow.TranscodeOptions{Format: outFormat, Container: containerFor(outFormat, hintFor(output))}, true
 }
 
-// CopyPlans reports whether the engine would write input's audio into the
+// CopyPlan is the engine's answer to a packet copy (Runner.CopyPlans).
+type CopyPlan struct {
+	OK bool
+	// Declined names what in the stream's shape declined the copy, as a clause,
+	// when WaxTap can name it.
+	Declined string
+	// Unplayed is how many bytes the input goes on for in a stream the copy
+	// leaves out (Loss.UnplayedBytes).
+	Unplayed int64
+}
+
+// CopyPlans asks whether the engine would write input's audio into the
 // container output names as a packet copy: the codec has to be one a
 // container carries unchanged, and the stream's own shape has to survive the
-// trip (Engine.PlanRemux). It reads headers, and the payload's own where a
-// trim can hide there (settleInnerTrims).
+// trip (Engine.PlanRemux). It reads headers, and the payload's own where only
+// those can say (settleForCopy).
 //
 // It is the question a caller asks before choosing a copy nobody named. A
 // request for a codec the source is already in is delivered as a copy, and
 // when the engine would decline that copy the encoder the request named is
 // what delivers it; an explicit copy is not asked here, since its refusal is
-// the answer the caller wants (Transcode). why names what in the stream's
-// shape declined it, as a clause, when WaxTap can name it.
-func (r *Runner) CopyPlans(ctx context.Context, input, output string) (ok bool, why string, err error) {
+// the answer the caller wants (Transcode).
+func (r *Runner) CopyPlans(ctx context.Context, input, output string) (CopyPlan, error) {
 	src, closeSrc, err := openSource(input)
 	if err != nil {
-		return false, "", err
+		return CopyPlan{}, err
 	}
 	defer closeSrc()
 	if err := r.acquire(ctx); err != nil {
-		return false, "", err
+		return CopyPlan{}, err
 	}
 	defer r.release()
 	demux, info, err := format.OpenDemuxer(src, hintFor(input), nil)
 	if err != nil {
-		return false, "", classifyInputError(err, input)
+		return CopyPlan{}, classifyInputError(err, input)
 	}
 	track := info.Default()
 	opts, ok := copyOptions(track, output)
 	if !ok {
-		return false, "", nil
+		return CopyPlan{}, nil
 	}
-	if track, err = r.settleInnerTrims(ctx, demux, info, track, opts.Container); err != nil {
-		return false, "", err
+	if track, err = r.settleForCopy(ctx, demux, info, track, opts.Container); err != nil {
+		return CopyPlan{}, err
 	}
 	plan, err := r.engine.PlanRemux(track, opts)
 	if err != nil {
-		return false, "", classifyEngineError(err, input, output)
+		return CopyPlan{}, classifyEngineError(err, input, output)
 	}
 	if plan == nil {
 		r.log.DebugContext(ctx, "the engine declines a packet copy of this stream into this container",
 			"codec", codecName(track.Codec), "container", opts.Container)
-		return false, copyDeclineCause(track, opts.Container), nil
+		return CopyPlan{Declined: copyDeclineCause(track, opts.Container)}, nil
 	}
-	return true, "", nil
+	return CopyPlan{OK: true, Unplayed: container.UnplayedOf(demux)}, nil
 }
 
 // copyDeclined explains a packet copy the engine's plan declined, for a caller
@@ -381,18 +394,26 @@ func joinedMP3(track container.Track) bool {
 // exact packet cut (ModeCopyExact) writes one at each join.
 const innerTrimCause = "it trims samples in the middle of the stream, as a Matroska file joined from others or cut exactly does, which only a copy into Matroska can state"
 
-// settleInnerTrims finishes the walk a source defers before a copy of it is
-// planned, where the walk is what finds a trim in the middle of the stream
-// (container.Track.MidPadding): a Matroska source states its trims on its
-// packets, and a bare MP3 whose first file carries no Xing or Info frame
-// states none of its joins when it is opened. A copy into anything but
-// Matroska cannot carry such a trim, so the plan has to know of it to
-// decline; planned on the headers alone, the copy starts and the engine
-// refuses it part way. A walk reads frame headers, about 10 ms a 10-minute
-// file. One that fails leaves the track as opened: the copy reads the file
+// settleForCopy finishes the walk a source defers before a copy of it is
+// planned, where only the walk can say whether a copy carries the stream. The
+// plan has to know to decline; planned on the headers alone, a copy starts and
+// the engine refuses it part way, or one it could make is declined.
+//
+// A trim in the middle of the stream (container.Track.MidPadding) is one: a
+// Matroska source states its trims on its packets, and a bare MP3 whose first
+// file carries no Xing or Info frame states none of its joins when it is
+// opened. A copy into Matroska carries such a trim, so it is not asked. The
+// streams chained on behind a first Ogg link (container.Track.Chained) are the
+// other: an open sees that the file goes on and not whether what follows plays,
+// so it calls a rip of a station that changed codec chained, and a walk finds
+// one song and nothing behind it, which copies.
+//
+// A walk reads frame headers, about 10 ms a 10-minute file, or an Ogg file's
+// pages. One that fails leaves the track as opened: the copy reads the file
 // itself and reports what it finds.
-func (r *Runner) settleInnerTrims(ctx context.Context, demux container.Demuxer, info *format.Info, track container.Track, into string) (container.Track, error) {
-	if waxflow.StatesTrimsPerPacket(into) || !waxflow.StatesTrimsPerPacket(info.Container) && track.Codec != codec.MP3 {
+func (r *Runner) settleForCopy(ctx context.Context, demux container.Demuxer, info *format.Info, track container.Track, into string) (container.Track, error) {
+	innerTrims := !waxflow.StatesTrimsPerPacket(into) && (waxflow.StatesTrimsPerPacket(info.Container) || track.Codec == codec.MP3)
+	if track.Chained == 0 && !innerTrims {
 		return track, nil
 	}
 	walked, walkErr, ctxErr := walkDefault(ctx, demux, info, track)

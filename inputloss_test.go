@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -77,6 +78,70 @@ func TestProcessCountsInputLoss(t *testing.T) {
 	}
 	if clean, err := c.Measure(ctx, intact); err != nil || clean.InputLoss != nil {
 		t.Errorf("Measure of a whole file: InputLoss = %+v, err = %v", clean.InputLoss, err)
+	}
+}
+
+// damagedADTS writes an AAC tone and a copy of it with the payload of one
+// frame overwritten, as a bad sector leaves one.
+func damagedADTS(t *testing.T, c *Client, dir string) (intact, damaged string) {
+	t.Helper()
+	intact, damaged = toneFixture(t, c, dir, "in.aac", FormatAAC), filepath.Join(dir, "hole.aac")
+	b, err := os.ReadFile(intact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const header = 7
+	at := 0
+	size := func() int { return int(b[at+3]&3)<<11 | int(b[at+4])<<3 | int(b[at+5]>>5) }
+	for range 40 {
+		at += size()
+	}
+	for i := at + header; i < at+size(); i++ {
+		b[i] = 0x40
+	}
+	if err := os.WriteFile(damaged, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return intact, damaged
+}
+
+// An AAC frame that does not decode costs its own length: the audio plays on
+// behind it with silence in its place, and the frame's samples are counted
+// lost. It used to end the run with an error, whatever else the file held.
+func TestProcessPlaysOnPastADamagedAACFrame(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	c := newOfflineClient(t)
+	intact, damaged := damagedADTS(t, c, dir)
+
+	toWAV := func(name, in string) *Result {
+		t.Helper()
+		res, err := c.Process(ctx, ProcessRequest{Input: in, ProcessSpec: ProcessSpec{Output: ToFile(filepath.Join(dir, name)), Transcode: &TranscodeSpec{Format: FormatWAV}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	whole, holed := toWAV("whole.wav", intact), toWAV("holed.wav", damaged)
+	want := InputLoss{LostSamples: 1024, SampleRate: 44100}
+	if whole.InputLoss != nil || holed.InputLoss == nil || *holed.InputLoss != want {
+		t.Errorf("InputLoss = %+v and %+v; want none of the whole file and the damaged frame's %+v", whole.InputLoss, holed.InputLoss, want)
+	}
+	if whole.OutputBytes != holed.OutputBytes {
+		t.Errorf("outputs of %d and %d bytes; want the damaged file as long as the whole one", whole.OutputBytes, holed.OutputBytes)
+	}
+	if d := warningDetail(holed, WarnInputDamage); !strings.Contains(d, "silence where damage took the audio") {
+		t.Errorf("input-damage = %q, want the silence counted", d)
+	}
+	m, err := c.Measure(ctx, damaged)
+	if err != nil {
+		t.Fatalf("Measure: %v", err)
+	}
+	if m.InputLoss == nil || *m.InputLoss != want {
+		t.Errorf("Measure's InputLoss = %+v, want %+v", m.InputLoss, want)
+	}
+	if _, err := c.MeasureAlbum(ctx, []string{intact, damaged}); err != nil {
+		t.Errorf("an album refused a track missing 23 ms: %v", err)
 	}
 }
 

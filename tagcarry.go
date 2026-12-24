@@ -33,14 +33,22 @@ type TagCarry struct {
 	// carry did not read, so the output lacks them: the later songs of a
 	// chained Ogg file, as a rip of a radio stream is, and the chapters behind
 	// the first in MP3 or ADTS files joined end to end. Every stream plays,
-	// and a file's tags are read from one: the one it opens with, or the
-	// APEv2 or ID3v1 tag it ends with where it opens with none. The count is
-	// the engine's and the whole input's, whatever a cut keeps of it, and a
-	// split states it on every piece. A stream whose tag says nothing of a
-	// recording (an encoder's stamp, a level) is not counted, and neither is a
-	// closing tag that repeats the one the file opens with. Zero is no promise
-	// that every stream's tags were read. The same count is in the
-	// WarnTagCarry detail.
+	// and an output's tags are read from one: the one the file opens with, or
+	// the APEv2 or ID3v1 tag it ends with where it opens with none.
+	//
+	// A cut, or a piece of a split, counts the streams it holds a real part of:
+	// most of one, or a quarter as much as of any other. It is tagged from the
+	// first it holds most of that has tags, passing over one as short beside the
+	// rest as a station's ident, and a clip from the one most of it is. So a song
+	// cut out of a recording carries its own tags. Of a book tagged once it was
+	// joined, a cut that holds several files carries the book's, and one that holds
+	// a single file that one's title and the book's album and cover.
+	//
+	// A stream whose tag says nothing of a recording (an encoder's stamp, a
+	// level) is not counted, and neither is a closing tag that repeats the one
+	// the file opens with. Zero is no promise that every stream's tags were
+	// read. The same count is in the WarnTagCarry detail, and
+	// [Result.JoinedStreams] lists the streams.
 	JoinedTags int
 }
 
@@ -248,6 +256,19 @@ func (tc *TagCarry) insert(it CarryItem) {
 		}
 	}
 	tc.Items = slices.Insert(tc.Items, at, it)
+}
+
+// put records it in place of what the report says of the same field, or, where
+// it says nothing, as insert does.
+func (tc *TagCarry) put(it CarryItem) {
+	same := func(have CarryItem) bool {
+		return it.Kind == CarryField && have.Kind == CarryField && have.Key == it.Key
+	}
+	if i := slices.IndexFunc(tc.Items, same); i >= 0 {
+		tc.Items[i] = it
+		return
+	}
+	tc.insert(it)
 }
 
 // landed reports whether the carry wrote anything (carried or downgraded;

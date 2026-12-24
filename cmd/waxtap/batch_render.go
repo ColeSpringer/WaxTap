@@ -53,8 +53,11 @@ type batchItemRecord struct {
 	// InputLoss counts what the item's input lost; see inputLossJSON.
 	InputLoss *inputLossJSON `json:"inputLoss,omitempty"`
 	// UnplayedBytes is as resultJSON's.
-	UnplayedBytes int64         `json:"unplayedBytes,omitempty"`
-	Warnings      []warningJSON `json:"warnings,omitempty"`
+	UnplayedBytes int64 `json:"unplayedBytes,omitempty"`
+	// JoinedStreams lists the streams joined into the item's input; see
+	// joinedStreamJSON.
+	JoinedStreams []joinedStreamJSON `json:"joinedStreams,omitempty"`
+	Warnings      []warningJSON      `json:"warnings,omitempty"`
 }
 
 // itemRecord builds an item record. Measure records contain loudness instead of
@@ -82,6 +85,7 @@ func itemRecord(o batchOutcome, measure bool) batchItemRecord {
 		rec.TagCarry = tagCarryToJSON(o.result.TagCarry)
 		rec.InputLoss = inputLossToJSON(o.result.InputLoss)
 		rec.UnplayedBytes = o.result.UnplayedBytes
+		rec.JoinedStreams = joinedStreamsToJSON(o.result.JoinedStreams)
 		for _, w := range o.result.Warnings {
 			rec.Warnings = append(rec.Warnings, warningJSON{Code: w.Code.String(), Detail: w.Detail})
 		}

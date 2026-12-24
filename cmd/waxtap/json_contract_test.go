@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -852,7 +853,7 @@ func warningCodes(doc map[string]any) []string {
 func TestJSONDocumentCountsWhatARipsOutputLacks(t *testing.T) {
 	t.Run("joined tags", func(t *testing.T) {
 		dir := t.TempDir()
-		rip, _ := chainedRip(t, dir, "libvorbis", "libvorbis")
+		rip, links := chainedRip(t, dir, "libvorbis", "libvorbis")
 		stdout, stderr, code := runMain(t, "transcode", rip, filepath.Join(dir, "out.flac"), "--json")
 		if code != 0 {
 			t.Fatalf("exit %d: %s", code, stderr)
@@ -865,12 +866,24 @@ func TestJSONDocumentCountsWhatARipsOutputLacks(t *testing.T) {
 		if _, ok := doc["inputLoss"]; ok {
 			t.Errorf("inputLoss = %v, want none: every link played", doc["inputLoss"])
 		}
+		// Where each song plays, and the bytes it is in the rip.
+		first, second := float64(len(links[0])), float64(len(links[1]))
+		want := []any{
+			map[string]any{"startSeconds": 0.0, "durationSeconds": 1.0, "byteStart": 0.0, "byteEnd": first, "tagsUnread": false},
+			map[string]any{"startSeconds": 1.0, "durationSeconds": 1.0, "byteStart": first, "byteEnd": first + second, "tagsUnread": true},
+		}
+		if !reflect.DeepEqual(doc["joinedStreams"], want) {
+			t.Errorf("joinedStreams = %v, want %v", doc["joinedStreams"], want)
+		}
 		stdout, stderr, code = runMain(t, "transcode", rip, filepath.Join(dir, "human.flac"))
 		if code != 0 {
 			t.Fatalf("exit %d: %s", code, stderr)
 		}
 		if out := stdout + stderr; !strings.Contains(out, "the tags of 1 joined stream not read") {
 			t.Errorf("human output lacks the unread stream:\n%s", out)
+		}
+		if !strings.Contains(stdout, "Joined:   2 streams, at 0:00, 0:01\n") {
+			t.Errorf("human output does not say where the streams start:\n%s", stdout)
 		}
 	})
 	t.Run("unplayed bytes", func(t *testing.T) {
@@ -979,9 +992,46 @@ func TestJSONSplitDocumentCarriesInputLossPerPiece(t *testing.T) {
 	}
 }
 
-// A directory run's item record itemizes the item's metadata carry and counts
-// a stream that did not play, as a single file's document does; a record with
-// neither has neither key.
+// A split's pieces and an album's tracks each list the joined streams they are
+// of, as a single file's document does.
+func TestJSONTracksAndPiecesListJoinedStreams(t *testing.T) {
+	dir := t.TempDir()
+	rip, _ := chainedRip(t, dir, "libvorbis", "libvorbis")
+	cue := filepath.Join(dir, "rip.cue")
+	if err := os.WriteFile(cue, []byte("FILE \"rip.ogg\" WAVE\n  TRACK 01 AUDIO\n    TITLE \"One\"\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    TITLE \"Two\"\n    INDEX 01 00:01:00\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, rows string
+		args       []string
+		want       []int // streams a row
+	}{
+		{"split", "pieces", []string{"split", rip, "--cue", cue, "-f", "flac", "-d", filepath.Join(dir, "pieces"), "--json"}, []int{1, 1}},
+		{"album", "tracks", []string{"normalize", rip, filepath.Join(dir, "linka.ogg"), "--album", "-f", "flac", "-d", filepath.Join(dir, "album"), "--json"}, []int{2, 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stdout, stderr, code := runMain(t, tc.args...)
+			if code != 0 {
+				t.Fatalf("exit %d: %s", code, stderr)
+			}
+			rows, _ := oneJSONDoc(t, stdout)[tc.rows].([]any)
+			if len(rows) != len(tc.want) {
+				t.Fatalf("%s = %v, want %d", tc.rows, rows, len(tc.want))
+			}
+			for i, n := range tc.want {
+				row, _ := rows[i].(map[string]any)
+				list, _ := row["joinedStreams"].([]any)
+				if _, has := row["joinedStreams"]; len(list) != n || has != (n > 0) {
+					t.Errorf("%s[%d].joinedStreams = %v, want %d", tc.rows, i, row["joinedStreams"], n)
+				}
+			}
+		})
+	}
+}
+
+// A directory run's item record itemizes the item's metadata carry, counts a
+// stream that did not play and lists the joined ones, as a single file's
+// document does; a record with none has none of the keys.
 func TestBatchItemRecordCarriesTagCarryAndUnplayedBytes(t *testing.T) {
 	keys := func(res *waxtap.Result) map[string]any {
 		t.Helper()
@@ -998,6 +1048,7 @@ func TestBatchItemRecordCarriesTagCarryAndUnplayedBytes(t *testing.T) {
 	rec := keys(&waxtap.Result{
 		TagCarry:      &waxtap.TagCarry{Items: []waxtap.CarryItem{{Kind: waxtap.CarryField, Key: "TITLE", Count: 1}}, JoinedTags: 2},
 		UnplayedBytes: 4096,
+		JoinedStreams: []waxtap.JoinedStream{{ByteEnd: 10}, {ByteStart: 10, ByteEnd: 20}},
 	})
 	carry, _ := rec["tagCarry"].(map[string]any)
 	if items, _ := carry["items"].([]any); len(items) != 1 || carry["joinedTags"] != float64(2) {
@@ -1006,8 +1057,11 @@ func TestBatchItemRecordCarriesTagCarryAndUnplayedBytes(t *testing.T) {
 	if rec["unplayedBytes"] != float64(4096) {
 		t.Errorf("unplayedBytes = %v, want 4096", rec["unplayedBytes"])
 	}
+	if list, _ := rec["joinedStreams"].([]any); len(list) != 2 {
+		t.Errorf("joinedStreams = %v, want the two", rec["joinedStreams"])
+	}
 	plain := keys(&waxtap.Result{})
-	for _, k := range []string{"tagCarry", "unplayedBytes"} {
+	for _, k := range []string{"tagCarry", "unplayedBytes", "joinedStreams"} {
 		if _, ok := plain[k]; ok {
 			t.Errorf("%s = %v on an item with none", k, plain[k])
 		}

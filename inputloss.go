@@ -6,8 +6,8 @@ import (
 	"github.com/colespringer/waxtap/v3/internal/media"
 )
 
-// InputLoss counts the audio a local input is missing in the two ways a
-// length does not show. It is the numbers behind the sentence a
+// InputLoss counts the audio an input is missing in the two ways a length does
+// not show. It is the numbers behind the sentence a
 // [WarnInputDamage] detail leads with, for a caller that computes with them:
 // the detail is worded for a person, and its wording is the engine's to change.
 //
@@ -19,9 +19,11 @@ import (
 type InputLoss struct {
 	// LostSamples counts the samples that are silence standing in for audio
 	// damage took. A FLAC, native or in Ogg, numbers its frames, so a read
-	// knows the size of a hole and fills it: the audio keeps its length, and
-	// what follows the hole stays where the stream puts it. Zero for every
-	// other format.
+	// knows the size of a hole and fills it, and an AAC frame that does not
+	// decode costs its own length: the audio keeps its length, and what follows
+	// the hole stays where the stream puts it. Zero for every other format, for
+	// AAC frames missing altogether, which leave no trace of their number, and
+	// for a copy of an AAC stream, whose frames nothing decoded.
 	LostSamples int64
 	// TruncatedSamples counts the samples the input's header declares past
 	// the end of what the file holds: what a file cut short lost off its end.

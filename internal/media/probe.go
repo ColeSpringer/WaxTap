@@ -49,8 +49,8 @@ type ProbeResult struct {
 	// file cut short lost off its end, which the length reported here no
 	// longer shows because it is the length that is there. Only the truncated
 	// count is set as a rule, since a probe reads nothing to deliver as
-	// silence, and the counts of a whole file (a stream that does not play,
-	// joined streams' tags) come with a read or a walk. A payload walked
+	// silence, and what is told of a whole file (a stream that does not play,
+	// the streams joined into it) comes with a read or a walk. A payload walked
 	// lazily (an MP3 on its Xing count, a fragmented MP4) states its
 	// truncation once a read or a measurement reaches the end (Result.Loss,
 	// Length.Loss).

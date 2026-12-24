@@ -27,14 +27,14 @@ const (
 	ownAudioRestoreButGain                 // packets copied, loudness moved by the Opus header gain: the gain tags are stale, the rest hold
 )
 
-// carryTags copies the input file's embedded metadata (tags, pictures,
-// chapters, synced lyrics) onto a freshly written local output. WaxFlow
+// carryTags copies the input's embedded metadata (tags, pictures, chapters,
+// synced lyrics), as from read it, onto a freshly written local output. WaxFlow
 // rewrites carry no tags, so without this pass every local transcode, remux,
 // or cut silently dropped whatever the source held. Like the embed pass it is
 // best-effort: a failure warns and leaves valid audio, never failing the
 // process; anything dropped or downgraded is reported, never silent.
 //
-// When a cut changed the timeline (cut non-nil), chapters are remapped onto
+// When a cut changed the timeline (from.cut non-nil), chapters are remapped onto
 // it: shifted by the audio removed before them, dropped when their content was
 // removed. Carrying them unmapped would point at removed audio.
 //
@@ -58,43 +58,37 @@ const (
 // number over. Cosmetic, and the alternative is deferring the whole carry until
 // after the path is known, which would mean publishing an untagged file first.
 //
-// joined is how many streams joined into the source hold tags nothing reads,
-// as the engine's read of it counted them (media.Loss.JoinedTags). WaxLabel
-// reads one stream's, so the output lacks theirs, and the carry says so.
+// Of a file of joined streams the tags are one stream's (readTagSource), and the
+// carry says how many of the others the output holds it lacks the tags of.
 //
 // It returns the itemized report Result.TagCarry exposes, nil when no carry
 // ran: the same facts the warning tells, one item per field and per set.
-func (c *Client) carryTags(ctx context.Context, srcPath, outPath, dest string, cut *appliedCut, own ownAudio, joined int, em *emitter) *TagCarry {
-	src, err := waxlabel.ParseFile(ctx, srcPath)
-	if err != nil {
-		// An unreadable source carried nothing before either, so there is no
-		// demonstrable loss to warn about. WaxLabel identifies every format the
-		// engine decodes (the APEv2 family, Musepack included, and WMA), so this
-		// is a damaged file, not a format gap.
-		c.log.Debug("tag carry: source not readable", "path", srcPath, "err", err)
+func (c *Client) carryTags(ctx context.Context, from tagSource, outPath, dest string, own ownAudio, em *emitter) *TagCarry {
+	src, cut := from.src, from.cut
+	if src == nil {
 		return nil
 	}
-	ends, another, err := closingTags(ctx, src, srcPath)
-	if another && src.Tags().Len() > 0 {
-		// The file opens with a tag, which is the one a reader takes, and the
-		// tag it ends with is another recording's: flooring from it would give
-		// the output one chapter's title and another's track number. WaxFlow's
-		// own floor takes it all the same, the one place the two part.
-		ends = &waxlabel.Document{}
+	listed, listedOn := src, cut // the chapters, and the cut on their timeline
+	if from.bookChapters {
+		listed, listedOn = from.book, from.bookCut
 	}
-	floor := legacyFloorOf(src, ends, own)
-	if err != nil && ctx.Err() == nil {
-		floor.unread = err.Error()
+	floorOwn := own
+	if from.several { // a level behind one file is not the others'
+		floorOwn = ownAudioDrop
+	}
+	floor := legacyFloorOf(src, from.ends, floorOwn)
+	if from.err != nil && ctx.Err() == nil {
+		floor.unread = from.err.Error()
 	}
 	out := warnName(dest, outPath)
 	warn := func(detail string) { em.warn(WarnTagCarry, detail) }
-	tc := &TagCarry{JoinedTags: max(joined, 0)}
-	if src.Tags().Len() == 0 && len(src.Pictures()) == 0 && len(src.Chapters()) == 0 && len(src.SyncedLyrics()) == 0 && floor.empty() {
+	tc := &TagCarry{JoinedTags: from.unread}
+	if src.Tags().Len() == 0 && len(src.Pictures()) == 0 && len(listed.Chapters()) == 0 && len(src.SyncedLyrics()) == 0 && floor.empty() && !from.bookTags {
 		if tc.JoinedTags == 0 {
 			return nil
 		}
 		// The stream the tags are read from holds none, and others do.
-		warn(fmt.Sprintf("no metadata carried to %s: %s", out, joinedTagsNote(tc.JoinedTags, cut != nil)))
+		warn(fmt.Sprintf("no metadata carried to %s: %s", out, joinedTagsNote(tc.JoinedTags)))
 		return tc
 	}
 	failed := func(err error) *TagCarry {
@@ -123,8 +117,9 @@ func (c *Client) carryTags(ctx context.Context, srcPath, outPath, dest string, c
 		}
 	} else {
 		srcEnd = cmp.Or(src.Properties().Duration(), cut.total)
-		if chs := src.Chapters(); len(chs) > 0 {
-			kept := remapChaptersOn(chs, cut, chapterDest{step: dst.Capabilities().Chapters.ChapterTimeUnit, srcEnd: srcEnd})
+		if chs := listed.Chapters(); len(chs) > 0 {
+			end := cmp.Or(listed.Properties().Duration(), listedOn.total)
+			kept := remapChaptersOn(chs, listedOn, chapterDest{step: dst.Capabilities().Chapters.ChapterTimeUnit, srcEnd: end})
 			tr.SetChapters(kept...)
 			chapters = &cutRemap{kept: len(kept), removed: len(chs) - len(kept), input: len(chs)}
 		}
@@ -159,9 +154,9 @@ func (c *Client) carryTags(ctx context.Context, srcPath, outPath, dest string, c
 	if own == ownAudioDrop {
 		mask, maskStated = channelMaskOn(src, dst)
 	}
-	if own == ownAudioDrop && chapters == nil && lyrics == nil && len(unprojectedSourceNotes(src)) == 0 && floor.empty() && tc.JoinedTags == 0 && mask == nil {
+	if own == ownAudioDrop && chapters == nil && lyrics == nil && len(unprojectedSourceNotes(src)) == 0 && floor.empty() && !from.bookTags && tc.JoinedTags == 0 && mask == nil {
 		if pre, perr := tr.Plan(dst.Capabilities().Format); perr == nil && nothingToSay(pre) {
-			c.log.Debug("tag carry: nothing the output could hold", "from", srcPath, "to", outPath)
+			c.log.Debug("tag carry: nothing the output could hold", "from", from.path, "to", outPath)
 			return nil
 		}
 	}
@@ -244,6 +239,13 @@ func (c *Client) carryTags(ctx context.Context, srcPath, outPath, dest string, c
 		notes = append(notes, fmt.Sprintf("tags from the source's legacy tag block could not be carried: %v", lerr))
 	}
 	notes = append(notes, lnotes...)
+	if from.bookTags {
+		bnotes, berr := carryLegacy(ctx, outPath, bookFloor(from.book, src, floor), nil, 0, tc)
+		if berr != nil {
+			notes = append(notes, fmt.Sprintf("the tags of the whole the file was joined into could not be carried: %v", berr))
+		}
+		notes = append(notes, bnotes...)
+	}
 	// A cut moved the timeline a rip's embedded cue sheet indexes, as it moved
 	// the chapters'. Nothing here rewrites a sheet, so the tag stays off.
 	if cut != nil && tc.holds(CarryField, string(cueSheetKey)) {
@@ -256,7 +258,7 @@ func (c *Client) carryTags(ctx context.Context, srcPath, outPath, dest string, c
 	if tc.JoinedTags > 0 {
 		// First, so the cap on the list cannot drop the one line that says
 		// whole streams' tags are missing.
-		notes = append([]string{joinedTagsNote(tc.JoinedTags, cut != nil)}, notes...)
+		notes = append([]string{joinedTagsNote(tc.JoinedTags)}, notes...)
 	}
 
 	if len(notes) > 0 {
@@ -270,24 +272,17 @@ func (c *Client) carryTags(ctx context.Context, srcPath, outPath, dest string, c
 		warn(fmt.Sprintf(lead, out, strings.Join(capNotes(notes), "; ")))
 		return tc
 	}
-	c.log.Debug("tag carry: metadata carried", "from", srcPath, "to", outPath)
+	c.log.Debug("tag carry: metadata carried", "from", from.path, "to", outPath)
 	return tc
 }
 
 // joinedTagsNote says the n streams joined into a source whose tags the output
-// lacks, in WaxFlow's words for its own outputs. A cut says more: the count is
-// the whole input's, since nothing states where a stream begins, and for the
-// same reason the tags carried are the one stream's a file's are read from,
-// though the cut may have kept another's audio.
-func joinedTagsNote(n int, cut bool) string {
-	streams := "a joined stream"
-	if n > 1 {
-		streams = fmt.Sprintf("%d joined streams", n)
+// lacks, in WaxFlow's words for its own outputs.
+func joinedTagsNote(n int) string {
+	if n == 1 {
+		return "the tags of a joined stream were not read"
 	}
-	if cut {
-		return "the tags of " + streams + " of the input were not read, and those carried are one stream's whatever the cut kept"
-	}
-	return "the tags of " + streams + " were not read"
+	return fmt.Sprintf("the tags of %d joined streams were not read", n)
 }
 
 // cueSheetKey is the tag a ripper embeds a rip's cue sheet under (EAC,

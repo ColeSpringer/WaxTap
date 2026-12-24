@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -1486,7 +1487,7 @@ func TestLossCountsAHole(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Transcode to %s: %v", tc.name, err)
 		}
-		if wres.Loss != loss {
+		if !reflect.DeepEqual(wres.Loss, loss) {
 			t.Errorf("%s: Loss = %+v, want the measurement's %+v", tc.name, wres.Loss, loss)
 		}
 	}
@@ -1529,7 +1530,7 @@ func TestLossCountsATruncation(t *testing.T) {
 		t.Fatalf("loss = %+v, want %d truncated (the declared %d less the %d held) and none lost", loss, want, declared.Samples, held.Samples)
 	}
 	// A FLAC's open settles the length, so the probe counts it without a read.
-	if got := mustProbe(t, r, cut).Loss; got != loss {
+	if got := mustProbe(t, r, cut).Loss; !reflect.DeepEqual(got, loss) {
 		t.Errorf("the probe's Loss = %+v, want the read's %+v", got, loss)
 	}
 	if got := mustProbe(t, r, intact).Loss; got.Note() != "" {
@@ -1552,7 +1553,7 @@ func TestLossCountsATruncation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Transcode to %s: %v", tc.name, err)
 		}
-		if wres.Loss != loss {
+		if !reflect.DeepEqual(wres.Loss, loss) {
 			t.Errorf("%s: Loss = %+v, want the measurement's %+v", tc.name, wres.Loss, loss)
 		}
 	}
@@ -1587,7 +1588,7 @@ func TestLossOfALazyPayloadComesFromTheMeasurement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AnalyzeFile: %v", err)
 	}
-	if got := AnalysisLoss(res); got != length.Loss {
+	if got := AnalysisLoss(res); !reflect.DeepEqual(got, length.Loss) {
 		t.Errorf("a read counts %+v, the measurement %+v; want one number", got, length.Loss)
 	}
 	if clean, err := r.MeasureLength(ctx, intact); err != nil || clean.Loss.Note() != "" {
@@ -1599,7 +1600,7 @@ func TestLossOfALazyPayloadComesFromTheMeasurement(t *testing.T) {
 // whole file, in WaxFlow's wording, and stays out of the damage line and its
 // count.
 func TestUnplayedLeadsTheNotesAndIsNoDamage(t *testing.T) {
-	l := Loss{UnplayedBytes: 4096, JoinedTags: 2, Rate: 44100}
+	l := Loss{UnplayedBytes: 4096, Joined: []JoinedStream{{End: 2048}, {Offset: 2048, End: 4096, Unread: true}}, Rate: 44100}
 	if l.Counted() || l.Material() || l.Note() != "" {
 		t.Errorf("an unplayed stream read as damage: counted %v, material %v, note %q", l.Counted(), l.Material(), l.Note())
 	}

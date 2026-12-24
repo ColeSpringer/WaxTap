@@ -31,12 +31,13 @@ func newSplitCmd() *cobra.Command {
 			"to the CD frame (1/75 s). Pieces are named NN - Title.ext and tagged from\n" +
 			"the sheet (title, performer, track numbers, disc title as album, REM\n" +
 			"DATE/GENRE, CATALOG, ISRC), with the rip's own tags and cover art carried\n" +
-			"underneath. Audio before the first track's INDEX 01 becomes 00 - Hidden\n" +
-			"Track rather than being folded into track 1 or dropped, unless it follows a\n" +
-			"data track in a FILE of its own, when it is that track's pregap and is\n" +
-			"skipped. A data track (TRACK 01 MODE1/2352 on a mixed-mode disc) is never\n" +
-			"written as audio: it is skipped with a note and the audio keeps the disc's\n" +
-			"own numbering. A sheet indexing its audio against several files is refused,\n" +
+			"underneath, or, for a piece that is one song of a chained recording, that\n" +
+			"song's. Audio before the first track's INDEX 01 becomes 00 - Hidden Track\n" +
+			"rather than being folded into track 1 or dropped, unless it follows a data\n" +
+			"track in a FILE of its own, when it is that track's pregap and is skipped.\n" +
+			"A data track (TRACK 01 MODE1/2352 on a mixed-mode disc) is never written as\n" +
+			"audio: it is skipped with a note and the audio keeps the disc's own\n" +
+			"numbering. A sheet indexing its audio against several files is refused,\n" +
 			"since its tracks are already separate; a FILE holding no audio, as EAC and\n" +
 			"XLD write the data track, is not one of them.\n\n" +
 			"--cue names the sheet, defaulting to one beside the rip with the rip's own\n" +
@@ -247,6 +248,9 @@ type splitPieceJSON struct {
 	// UnplayedBytes is as resultJSON's, on the piece that runs to the end of
 	// the rip's track.
 	UnplayedBytes int64 `json:"unplayedBytes,omitempty"`
+	// JoinedStreams lists the streams joined into the rip that the piece is of;
+	// see joinedStreamJSON.
+	JoinedStreams []joinedStreamJSON `json:"joinedStreams,omitempty"`
 }
 
 // splitSkipJSON is one entry of a split document's skipped list: a track the
@@ -279,6 +283,9 @@ func emitSplit(env *appEnv, plan *waxtap.SplitPlan, res *waxtap.SplitResult, she
 		}
 		if i < len(res.UnplayedBytes) {
 			pieces[i].UnplayedBytes = res.UnplayedBytes[i]
+		}
+		if i < len(res.JoinedStreams) {
+			pieces[i].JoinedStreams = joinedStreamsToJSON(res.JoinedStreams[i])
 		}
 	}
 	if env.jsonMode() {

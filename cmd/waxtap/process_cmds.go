@@ -680,10 +680,13 @@ func newTranscodeCmd() *cobra.Command {
 					// what "already this format" means here.
 					//
 					// A copy the engine would decline for the stream's own
-					// shape (a Vorbis front trim into Ogg) is not rewritten:
-					// the user named an encoder, not a copy, so the request
-					// goes on as named and the pipeline encodes it. A question
-					// that fails takes the copy, which reports the failure.
+					// shape (a Vorbis front trim into Ogg), or one that would
+					// leave out what a rip goes on with behind the song that
+					// plays, is not rewritten: the user named an encoder, not
+					// a copy, so the request goes on as named, and the
+					// pipeline hands the file over whole, copies, or encodes
+					// it. A question that fails takes the copy, which reports
+					// the failure.
 					switch {
 					case tf == waxtap.FormatWAV || tf == waxtap.FormatAIFF:
 						spec.Transcode = nil
@@ -706,7 +709,7 @@ func newTranscodeCmd() *cobra.Command {
 				noteForcedIOSIncomplete(env, err)
 				return err
 			}
-			if remuxNoop {
+			if remuxNoop || probedCodec != "" && !res.Transcoded && !res.Unchanged { // here, or by the pipeline
 				// The probed codec, not the requested family: an HE-AAC file
 				// satisfies --format aac by copying, and calling it "aac" here
 				// while the result line says he-aac would have the two disagree.
@@ -732,9 +735,8 @@ func newTranscodeCmd() *cobra.Command {
 				// without one, so it is always set when the extension is not.
 				keptDeliveryNote(env, res, keptTarget(res.OutputPath, format), "use --force to re-encode")
 			} else if spec.Transcode != nil && spec.Transcode.Format != waxtap.FormatCopy && res.Unchanged && res.SourceKind == waxtap.SourceLocalFile {
-				// The shortcut stepped aside (the engine would decline the
-				// copy) and the pipeline found the file already is the
-				// output, so it was handed over whole.
+				// The shortcut stepped aside (canCopy) and the pipeline found
+				// the file already is the output, so it was handed over whole.
 				env.note(noteSameFormatCopied, "%s is already %s in that container; delivered unchanged (use --force to re-encode)", source, res.SourceFormat.Codec)
 			}
 			return emitResult(env, res)
@@ -760,7 +762,7 @@ func newTranscodeCmd() *cobra.Command {
 	return cmd
 }
 
-// canCopy asks whether source's packets can go into outPath's container
+// canCopy asks whether all source holds can go into outPath's container
 // unchanged (waxtap.Client.CanCopy), answering yes when the question itself
 // fails so the copy runs and reports the failure as its own.
 func canCopy(ctx context.Context, env *appEnv, source, outPath string) bool {

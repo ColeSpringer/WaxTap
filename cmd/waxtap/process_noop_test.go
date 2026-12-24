@@ -161,6 +161,59 @@ func TestTranscodeSameFormatEncodesWhereTheCopyDeclines(t *testing.T) {
 	}
 }
 
+// A rip of a station that changed codec holds more than the song that plays. A run
+// for the format it is already in hands the file over whole, as a directory run
+// does, where the shortcut's copy would write the one song. Into another
+// container the song is all there is to write, and it is copied.
+func TestTranscodeSameFormatKeepsAllOfARip(t *testing.T) {
+	dir := t.TempDir()
+	song, rest := filepath.Join(dir, "a.opus"), filepath.Join(dir, "b.ogg")
+	synthAudio(t, song, "libopus")
+	synthAudio(t, rest, "libvorbis")
+	var links [][]byte
+	for _, p := range []string{song, rest} {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		links = append(links, b)
+	}
+	rip, err := mediatest.ChainOgg(links...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := filepath.Join(dir, "rip.opus")
+	if err := os.WriteFile(in, rip, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out := filepath.Join(dir, "out.opus")
+	_, stderr, err := runTranscode(t, in, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(out); !bytes.Equal(got, rip) {
+		t.Errorf("the output is %d bytes, want the input's %d", len(got), len(rip))
+	}
+	if !strings.Contains(stderr, "delivered unchanged") {
+		t.Errorf("stderr does not say the file was handed over whole:\n%s", stderr)
+	}
+	stdout, _, err := runTranscode(t, in, "--format", "opus", "-o", filepath.Join(dir, "out.mka"), "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !transcodedFalse(t, stdout) || !strings.Contains(stdout, "does not play") {
+		t.Errorf("want the song copied into .mka, and the rest told:\n%s", stdout)
+	}
+	_, stderr, err = runTranscode(t, in, "--format", "opus", "-o", filepath.Join(dir, "out2.mka"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stderr, "without re-encoding") {
+		t.Errorf("stderr does not say the packets were copied:\n%s", stderr)
+	}
+}
+
 func TestTranscodeContainerChangeRemux(t *testing.T) {
 	dir := t.TempDir()
 	in := filepath.Join(dir, "in.webm")

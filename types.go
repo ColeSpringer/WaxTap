@@ -757,12 +757,12 @@ type Result struct {
 	// TagCarry.
 	TagCarry *TagCarry
 
-	// InputLoss counts what a local input lost that the delivered audio's
+	// InputLoss counts what the input lost that the delivered audio's
 	// length does not show: the numbers the WarnInputDamage detail leads
 	// with, at the rate of the audio delivered. It is nil for an input that
-	// lost nothing by either count, and for a YouTube source, where a
-	// delivery that came up short is a failure to report, not the caller's
-	// input to count; see InputLoss.
+	// lost nothing by either count. A YouTube source has one where the download
+	// plays silence for frames that did not decode; one that came up short is a
+	// failure to report, not an input to count. See InputLoss.
 	InputLoss *InputLoss
 
 	// UnplayedBytes counts the bytes a local input goes on for behind the end
@@ -775,6 +775,14 @@ type Result struct {
 	// with it. Zero for every other input, and for a cut that removes the end
 	// of the track.
 	UnplayedBytes int64
+
+	// JoinedStreams lists the streams joined end to end in a local input that
+	// the output's audio is of, in the order the output plays them: the songs
+	// of a chained Ogg recording, or the MP3 or ADTS files the input was
+	// joined from. It says where each one starts, to cut or split the file by.
+	// Nil for an input of one stream, for a YouTube source, and for a run that
+	// wrote no audio of its own, which reads no further than it must.
+	JoinedStreams []JoinedStream
 
 	// Metadata contains extended video metadata when ProcessSpec.IncludeMetadata
 	// is set. It is nil otherwise.
@@ -1008,14 +1016,17 @@ const (
 	// not parse, or a decode that ended short of the declared length. Detail
 	// leads with the verdict, then the engine's count of what is missing where
 	// it has one (how much of the audio is silence standing in for frames a
-	// FLAC lost, and how far the audio ends short of the length the file
-	// declares), then the decoder's notes in its own words (or the
-	// short-decode observation); the engine's remarks on a file that plays
+	// FLAC or an AAC stream lost, and how far the audio ends short of the
+	// length the file declares), then the decoder's notes in its own words (or
+	// the short-decode observation); the engine's remarks on a file that plays
 	// fine are [WarnInputNote]'s, never this one's. The run still succeeds,
 	// because the readable audio is real audio and refusing it would help
 	// nobody. An album is the exception: it refuses a track missing more than
 	// half a second, since every track shares one gain. The counts the detail
 	// leads with are on the result as numbers; see [InputLoss].
+	//
+	// A YouTube download raises it too where a frame did not decode and plays as
+	// silence, which downloading it again may put right.
 	//
 	// The list is complete once the output is written, not once the input is
 	// probed: a demuxer that walks its payload lazily (MP3, bare or inside a
@@ -1094,9 +1105,10 @@ const (
 	// encode and a named format the source was already in asked for a
 	// copy. The detail names the encoder, the reason (a codec that cannot
 	// be cut in place, an HE-AAC cut past the stream start, a raw ADTS
-	// destination, or a cut shape WaxFlow declined), and what would avoid
-	// it. A lossless fallback loses nothing and is not reported; neither
-	// is a decode the request named (an accurate cut, a crossfade).
+	// destination, more than one link of a chained stream kept, or a cut
+	// shape WaxFlow declined), and what would avoid it. A lossless fallback
+	// loses nothing and is not reported; neither is a decode the request named
+	// (an accurate cut, a crossfade).
 	WarnCutDecoded
 	// WarnCopyDecoded reports a source already in the format the request
 	// named, which is delivered as a copy (or, for an Opus source under a

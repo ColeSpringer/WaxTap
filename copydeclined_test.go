@@ -171,6 +171,69 @@ func TestProcessChainedStreamSaysWhyItEncoded(t *testing.T) {
 	}
 }
 
+// A rip of a station that changed codec behind a song plays that song and
+// nothing chained on behind it. Opening it cannot tell that from a rip whose
+// later songs play on; a walk can, so the copy is walked first, and every route
+// that can keep the song's packets does. What does not play is counted.
+func TestProcessCopiesARipThatChangesCodec(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	c := newOfflineClient(t)
+	in, links := chainedRip(t, c, dir, FormatOpus, FormatVorbis)
+	song := filepath.Join(dir, "linka.ogg") // the first link, a file of its own
+	process := func(t *testing.T, input, name string, spec ProcessSpec) *Result {
+		t.Helper()
+		spec.Output = ToFile(filepath.Join(dir, name))
+		res, err := c.Process(ctx, ProcessRequest{Input: input, ProcessSpec: spec})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+
+	// A copy nobody named would leave the rest of the file behind.
+	if ok, err := c.CanCopy(ctx, in, filepath.Join(dir, "x.opus")); err != nil || ok {
+		t.Errorf("CanCopy = %v, %v; want false: the file goes on behind the song", ok, err)
+	}
+	if ok, err := c.CanCopy(ctx, song, filepath.Join(dir, "x.opus")); err != nil || !ok {
+		t.Errorf("CanCopy of the song's own file = %v, %v; want true", ok, err)
+	}
+	whole := process(t, in, "whole.opus", ProcessSpec{Transcode: &TranscodeSpec{Format: FormatOpus}})
+	if got, want := fileBytes(t, whole.OutputPath), fileBytes(t, in); !whole.Unchanged || !bytes.Equal(got, want) {
+		t.Errorf("the format it is in, into its own container: Unchanged = %v, %d bytes; want the file's %d", whole.Unchanged, len(got), len(want))
+	}
+	for _, tc := range []struct {
+		name, ext string
+		spec      ProcessSpec
+	}{
+		{"an explicit copy", ".opus", ProcessSpec{Transcode: &TranscodeSpec{Format: FormatCopy}}},
+		{"the format it is in", ".mka", ProcessSpec{Transcode: &TranscodeSpec{Format: FormatOpus}}},
+		{"a gain in the header", ".opus", ProcessSpec{Transcode: &TranscodeSpec{Format: FormatOpus}, Loudness: &LoudnessSpec{Mode: LoudnessApply, Target: -20}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := process(t, in, "rip"+tc.ext, tc.spec)
+			if res.Transcoded || hasWarning(res, WarnCopyDecoded) {
+				t.Fatalf("Transcoded = %v, warnings %v; want the packets copied", res.Transcoded, res.Warnings)
+			}
+			if res.UnplayedBytes != int64(len(links[1])) || !strings.HasPrefix(warningDetail(res, WarnInputNote), "the source goes on for ") {
+				t.Errorf("UnplayedBytes = %d, input-note %q; want the second link's %d told", res.UnplayedBytes, warningDetail(res, WarnInputNote), len(links[1]))
+			}
+			// The song's own file comes out the same.
+			alone := process(t, song, "alone"+tc.ext, tc.spec)
+			got, _ := os.ReadFile(res.OutputPath)
+			want, _ := os.ReadFile(alone.OutputPath)
+			if len(want) == 0 || !bytes.Equal(got, want) {
+				t.Errorf("the rip's copy is %d bytes, the song's own %d; want the same file", len(got), len(want))
+			}
+			for _, r := range []*Result{res, alone} {
+				if err := os.Remove(r.OutputPath); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 // A Matroska track can trim samples between its packets: an exact packet cut
 // writes such a trim at each join, and mkvmerge's append leaves one where it
 // joined two files. Only a copy into Matroska carries it, and only a walk of
@@ -234,4 +297,13 @@ func TestProcessHandedOverAsItIsReportsTheOutput(t *testing.T) {
 		t.Errorf("Unchanged = %v, Transcoded = %v, OutputFormat = %+v; want the .ogg it is, at 48 kHz stereo with a length",
 			res.Unchanged, res.Transcoded, f)
 	}
+}
+
+func fileBytes(t *testing.T, path string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }

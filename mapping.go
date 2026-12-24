@@ -816,15 +816,25 @@ func codecOrUnknown(codec string) string {
 // file the user can still use. The engine's remarks on an input that is not
 // damaged go out beside it under their own code.
 //
-// Only local processing calls this. A YouTube delivery cannot produce it (the
-// containers on that path either probe exactly or fail outright), and firing it
-// there would blame the user's input for a delivery of ours that came up short.
+// Only local processing calls this: a YouTube delivery is ours, not the user's
+// input, and warnDownloadDamage says what one lost.
 func warnInputDamage(em *emitter, pres pipeline.Result) {
 	if note := inputDamageNote(pres.SourceWarnings); note != "" {
 		em.warn(WarnInputDamage, note)
 	}
 	if note := inputNote(pres.SourceLoss.LeadNotes(pres.SourceNotes)); note != "" {
 		em.warn(WarnInputNote, note)
+	}
+}
+
+// warnDownloadDamage reports a download that plays on past frames that did not
+// decode, each silence of its own length (an AAC one does; media.Loss). The file
+// is written, and nothing else says the silence is not the recording's. A
+// container YouTube serves probes exactly or fails outright, so the rest of what
+// a local input is warned of has nothing to describe there.
+func warnDownloadDamage(em *emitter, pres pipeline.Result) {
+	if pres.SourceLoss.LostSamples > 0 {
+		em.warn(WarnInputDamage, "the download is damaged: "+inputNote(pres.SourceWarnings)+"; downloading it again may deliver it whole")
 	}
 }
 
@@ -837,9 +847,8 @@ func warnInputDamage(em *emitter, pres pipeline.Result) {
 // which is the fact a caller with no loudness request would otherwise never be
 // told.
 //
-// Only local processing calls this, for warnInputDamage's reason: a delivery of
-// ours coming back empty is our failure to report as one, not the user's input
-// to warn about.
+// Only local processing calls this: a delivery of ours coming back empty is our
+// failure to report as one, not the user's input to warn about.
 func warnEmptyInput(em *emitter, pres pipeline.Result) {
 	if pres.SourceEmpty {
 		em.warn(WarnEmptyInput, "the input contains no audio frames; the output holds no audio")
@@ -1003,9 +1012,10 @@ func warnGaplessDropped(em *emitter, pres pipeline.Result) {
 // warnCutDecoded reports a cut that would have copied packets and decoded
 // instead, into a lossy encoder. A lossless fallback (a FLAC or WavPack cut
 // is bit exact) says nothing, and a decode the request named (accurate
-// mode, a crossfade, a format the source was not in) never tried a copy.
+// mode, a crossfade, a format the source was not in) never tried a copy, or was
+// declined one for the downmix it asked for.
 func warnCutDecoded(em *emitter, pres pipeline.Result) {
-	if pres.CutDeclined == media.NotDeclined || pres.OutputCodec.IsLossless() {
+	if pres.CutDeclined == media.NotDeclined || pres.CutDeclined == media.DeclinedFold || pres.OutputCodec.IsLossless() {
 		return
 	}
 	var why string
@@ -1019,7 +1029,7 @@ func warnCutDecoded(em *emitter, pres pipeline.Result) {
 		why = "raw ADTS (.aac) cannot state the trims this cut needs"
 		fix = "name .m4a or .mka to copy the packets"
 	case media.DeclinedChained:
-		why = "the source is a chained stream (a radio recording's links, each with its own headers), which no packet copy carries"
+		why = "it keeps more than one link of a chained stream (a radio recording's songs, each with its own headers), which no packet copy carries"
 	default:
 		why = "the packet copy declined this cut's shape (a span must hold a whole packet, and the packet walk must index the source)"
 	}
@@ -1107,9 +1117,10 @@ const clipRemedyCap = "; use --peak-mode cap to hold the true peak under the cei
 // is what the pipeline measured on the input and OutputProbe is what it measured
 // on the written file, both already authoritative for everything else the result
 // reports. A Downmix request means the caller chose the fold and does not need
-// telling.
+// telling, and a copy folds nothing: a song copied out of a chained recording
+// keeps a layout that may be narrower than the one the recording opens in.
 func warnImplicitDownmix(em *emitter, spec ProcessSpec, pres pipeline.Result) {
-	if spec.Downmix || pres.SourceChannels <= 0 || pres.OutputProbe == nil {
+	if spec.Downmix || !pres.Transcoded || pres.SourceChannels <= 0 || pres.OutputProbe == nil {
 		return
 	}
 	out, ok := pres.OutputProbe.AudioStream()
@@ -1118,16 +1129,7 @@ func warnImplicitDownmix(em *emitter, spec ProcessSpec, pres pipeline.Result) {
 	}
 	em.warn(WarnImplicitDownmix, fmt.Sprintf(
 		"%s cannot hold %d channels, so the encode folded them to %d; pass --downmix to choose the fold, or a format that keeps the layout",
-		outputCodecLabel(pres.OutputCodec), pres.SourceChannels, out.Channels))
-}
-
-// outputCodecLabel names the encoder a fold is attributable to, falling back to
-// neutral wording for a container copy that carries no codec of its own.
-func outputCodecLabel(c media.Codec) string {
-	if c == media.CodecCopy {
-		return "the output format"
-	}
-	return c.String()
+		pres.OutputCodec, pres.SourceChannels, out.Channels))
 }
 
 // warnAlbumTargetMissed reports an album normalization that did not reach the

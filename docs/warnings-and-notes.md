@@ -21,7 +21,7 @@ object.
 | `throttled` | a host rate-limited the run; requests to it are held for the stated wait |
 | `playlist-entry-failed` | one playlist entry failed; the rest were returned |
 | `metadata-embed-failed` | `--embed-thumbnail` or `--embed-metadata` could not write everything |
-| `tag-carry-incomplete` | some of the input's metadata did not reach the output; `--json` itemizes it as `tagCarry`, and counts the joined streams whose tags were not read as `tagCarry.joinedTags` |
+| `tag-carry-incomplete` | some of the input's metadata did not reach the output; `--json` itemizes it as `tagCarry`, and counts the joined streams whose tags were not read as `tagCarry.joinedTags`, which `joinedStreams` lists |
 | `loudness-target-missed` | the loudness target was not reached; the detail says why |
 | `loudness-unmeasurable` | an integrated loudness came back non-finite |
 | `output-clipping` | the delivered file peaks past full scale |
@@ -32,7 +32,7 @@ object.
 | `cut-decoded` | a `smart` cut had to decode a lossy source, a second generation |
 | `copy-decoded` | the source was already in the named format but could not be copied (a chained stream, say), so it was re-encoded, a second lossy generation |
 | `gapless-dropped` | a copy into raw ADTS (`.aac`) kept the encoder delay and padding as audio |
-| `input-damage` | the input was damaged; the readable audio was delivered, and `--json` counts what is missing as `inputLoss` |
+| `input-damage` | the input, or a download, was damaged; the readable audio was delivered, and `--json` counts what is missing as `inputLoss` |
 | `input-note` | the decoder's remarks on an undamaged input; `--json` counts a stream that did not play as `unplayedBytes` |
 | `empty-input` | the input's audio track holds no frames |
 | `source-policy-unmatched` | `--source-policy prefer:<codec>` named a codec the video does not offer |

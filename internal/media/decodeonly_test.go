@@ -529,11 +529,11 @@ func TestCopyOfAFrontTrimmedVorbis(t *testing.T) {
 	}
 
 	ogg, mka := filepath.Join(dir, "copy.ogg"), filepath.Join(dir, "copy.mka")
-	if ok, why, err := r.CopyPlans(ctx, in, ogg); err != nil || ok || !strings.Contains(why, "before time zero") {
-		t.Errorf("CopyPlans into Ogg = %v, %q, %v; want the engine's decline, its cause named", ok, why, err)
+	if plan, err := r.CopyPlans(ctx, in, ogg); err != nil || plan.OK || !strings.Contains(plan.Declined, "before time zero") {
+		t.Errorf("CopyPlans into Ogg = %+v, %v; want the engine's decline, its cause named", plan, err)
 	}
-	if ok, why, err := r.CopyPlans(ctx, in, mka); err != nil || !ok || why != "" {
-		t.Errorf("CopyPlans into Matroska = %v, %q, %v; want a copy", ok, why, err)
+	if plan, err := r.CopyPlans(ctx, in, mka); err != nil || plan != (CopyPlan{OK: true}) {
+		t.Errorf("CopyPlans into Matroska = %+v, %v; want a copy", plan, err)
 	}
 
 	_, err := r.Transcode(ctx, in, ogg, Spec{Codec: CodecCopy})

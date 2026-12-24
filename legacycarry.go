@@ -3,11 +3,8 @@ package waxtap
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
-	"io"
 	"maps"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,7 +12,6 @@ import (
 
 	"github.com/colespringer/waxlabel"
 	"github.com/colespringer/waxlabel/tag"
-	wlerr "github.com/colespringer/waxlabel/waxerr"
 )
 
 // legacyFloor is what a source's legacy tag blocks hold that its own tags do
@@ -27,8 +23,9 @@ import (
 // output is a fresh file without the block, so the carry writes them after
 // the transfer wherever the source's own tags lack them. The rules are
 // WaxFlow's (cli/label's legacyFloor), so a file both tools convert comes
-// out the same, but for joined files that open with a tag, where the tag
-// they end with is another recording's and fills nothing here (carryTags).
+// out the same, but for joined files that open with a tag: the blocks read are
+// those of the stream that tag is of (readTagSource), where WaxFlow's floor
+// takes the ones the file ends with, another recording's.
 type legacyFloor struct {
 	keys   []tag.Key // floored keys, in floor order
 	values map[tag.Key][]string
@@ -38,14 +35,15 @@ type legacyFloor struct {
 	lyrics   []waxlabel.Lyrics
 	excluded []CarryItem // own-audio values the run's audio no longer matches
 	pictures []waxlabel.Picture
+	over     bool // the pictures take the place of the output's (bookFloor)
 	chapters []waxlabel.Chapter
 	synced   []waxlabel.SyncedLyrics
 	// uncarried is legacy content no accessor returns
 	// (Document.HasUncarriedLegacyContent): a Lyrics3 block, a frame or item
 	// no reader carries whole.
 	uncarried bool
-	// unread is why the tags the source ends with could not be read
-	// (closingTags), "" where they were.
+	// unread is why the blocks could not be read (tagSource.err), "" where they
+	// were.
 	unread string
 }
 
@@ -64,7 +62,7 @@ func (f legacyFloor) empty() bool {
 // value it has of it (legacyRank); a track or disc total goes only beside the
 // number it counts (totalAgrees). own says which own-audio values still hold,
 // as for the transfer's (ownAudio). ends is the document the legacy blocks
-// are read from (closingTags): src itself for any file but MP3 or ADTS files
+// are read from (tagSource): src itself for any file but MP3 or ADTS files
 // joined end to end.
 func legacyFloorOf(src, ends *waxlabel.Document, own ownAudio) legacyFloor {
 	f := legacyFloor{values: map[tag.Key][]string{}, uncarried: ends.HasUncarriedLegacyContent()}
@@ -149,104 +147,6 @@ func legacyFloorOf(src, ends *waxlabel.Document, own ownAudio) legacyFloor {
 		f.synced = firstLegacy(legacy, func(l waxlabel.LegacyContent) []waxlabel.SyncedLyrics { return l.SyncedLyrics })
 	}
 	return f
-}
-
-// stretch is one of the stretches WaxLabel reads an MP3 or ADTS file as, and
-// where in the file it begins: a tag, the audio, or bytes it knows for
-// neither.
-type stretch struct {
-	waxlabel.NativeEntry
-	at int64
-}
-
-func (s stretch) end() int64  { return s.at + int64(s.Size) }
-func (s stretch) ape() bool   { return strings.HasPrefix(s.Kind, "APEv") }
-func (s stretch) audio() bool { return strings.HasSuffix(s.Kind, " audio") }
-func (s stretch) bytes() bool { return s.Kind == "trailing bytes" }
-
-// stretchesOf is the stretches of an MP3 or ADTS file size bytes long. Both
-// are a run of frames and no more, so files of one joined end to end play on,
-// and WaxLabel, which looks for one stream and its tags, tells what lies
-// between two as best it can.
-func stretchesOf(doc *waxlabel.Document, size int64) []stretch {
-	native := doc.Native()
-	if native == nil {
-		return nil
-	}
-	var out []stretch
-	for _, e := range slices.Backward(native.Describe()) {
-		if strings.HasPrefix(e.Kind, " ") {
-			continue // a part of the entry above it
-		}
-		size -= int64(e.Size)
-		out = append(out, stretch{e, size})
-	}
-	slices.Reverse(out)
-	return out
-}
-
-const (
-	// lastFrames is how much of a joined file's audio closingTags reads,
-	// enough for the four frames in a row WaxLabel knows a stream cut out of a
-	// file by.
-	lastFrames = 8 << 10
-	// maxClosings bounds the stretches closingTags tries for the last audio.
-	maxClosings = 4
-)
-
-// closingTags is the document a source's legacy blocks are read from: doc, the
-// file at path as parsed, or, where MP3 or ADTS files joined end to end left
-// an APEv2 tag between them, the file's last frames and what is behind them.
-// mp3gain and other taggers put such a tag behind each file. WaxLabel lists
-// every one it finds as a tag behind the audio and does not say which a value
-// is of, so the floor would give a chapter book every chapter's title at once,
-// where a player takes the one the file ends with. The rule is WaxFlow's
-// (cli/label's closing). another reports that the document returned is not
-// doc: the tags are another stream's than the one the file opens with. With an
-// error the document is empty.
-func closingTags(ctx context.Context, doc *waxlabel.Document, path string) (ends *waxlabel.Document, another bool, err error) {
-	warned := func(code waxlabel.WarningCode) bool {
-		return slices.ContainsFunc(doc.Warnings(), func(w waxlabel.Warning) bool { return w.Code == code })
-	}
-	if f := doc.Format(); f != waxlabel.FormatMP3 && f != waxlabel.FormatAAC || !warned(waxlabel.WarnLegacyAPE) && !warned(waxlabel.WarnTrailingBytes) {
-		return doc, false, nil
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return &waxlabel.Document{}, false, err
-	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return &waxlabel.Document{}, false, err
-	}
-	all := stretchesOf(doc, fi.Size())
-	to := fi.Size()
-	for i, tries := len(all)-1, 0; i > 0 && tries < maxClosings; i-- {
-		s := all[i]
-		if !s.audio() && !s.bytes() {
-			continue
-		}
-		if !slices.ContainsFunc(all[:i], stretch.ape) {
-			break
-		}
-		tries++
-		at := max(s.at, s.end()-lastFrames)
-		last, err := waxlabel.Parse(ctx, io.NewSectionReader(f, at, to-at), waxlabel.WithUnmeasuredAudio())
-		switch {
-		case err == nil && !slices.ContainsFunc(last.Warnings(), func(w waxlabel.Warning) bool { return w.Code == waxlabel.WarnNoAudioFrames }):
-			return last, true, nil
-		case err != nil && !errors.Is(err, wlerr.ErrUnsupportedFormat) && !errors.Is(err, wlerr.ErrInvalidData):
-			return &waxlabel.Document{}, false, err
-		}
-		// No stream: bytes behind the tags the file ends with, or a tag
-		// WaxLabel does not look for there. It knows no cut stream in front
-		// of such bytes, so the next try leaves them out.
-		if to == s.end() {
-			to = s.at
-		}
-	}
-	return doc, false, nil
 }
 
 // distinct is vs with each value once, in order.
@@ -418,7 +318,7 @@ func carryLegacy(ctx context.Context, outPath string, floor legacyFloor, cut *ap
 		notes = append(notes, legacyUncarriedNote)
 	}
 	if floor.unread != "" {
-		notes = append(notes, "the tags the file ends with were not read: "+floor.unread)
+		notes = append(notes, "the tags a joined stream ends with were not read: "+floor.unread)
 	}
 	if !floor.writes() {
 		return notes, nil
@@ -454,6 +354,11 @@ func carryLegacy(ctx context.Context, outPath string, floor legacyFloor, cut *ap
 	}
 	before := doc.Pictures()
 	ed := doc.Edit()
+	if floor.over && len(floor.pictures) > 0 {
+		before = nil
+		ed.ClearPictures()
+		tc.Items = slices.DeleteFunc(tc.Items, func(it CarryItem) bool { return it.Kind == CarryPictures })
+	}
 	for _, k := range floor.keys {
 		switch {
 		case len(values[k]) == 0:
@@ -532,7 +437,7 @@ func carryLegacy(ctx context.Context, outPath string, floor legacyFloor, cut *ap
 		}
 	}
 	for _, it := range items {
-		tc.insert(it)
+		tc.put(it)
 		if it.Disposition == DispositionDowngraded || it.Disposition == DispositionDropped {
 			notes = append(notes, carryItemNote(it))
 		}

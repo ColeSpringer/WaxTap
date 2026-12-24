@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -1150,7 +1151,7 @@ func TestSplitDoesNotCarryAMeasurementToAnotherRip(t *testing.T) {
 	other := splitRip(t, dir, "other.wav")
 	plan.Input = other
 	held, err := plan.held(ctx, c.engine())
-	if err != nil || held != (media.Measured{}) {
+	if err != nil || !reflect.DeepEqual(held, media.Measured{}) {
 		t.Errorf("held = %+v, %v; want the other rip's own exact length to bound the pieces", held, err)
 	}
 	outs := []string{filepath.Join(dir, "1.flac"), filepath.Join(dir, "2.flac"), filepath.Join(dir, "3.flac")}

@@ -136,7 +136,9 @@ func (c *Client) Process(ctx context.Context, req ProcessRequest) (res *Result, 
 		case !pres.Transcoded && !pres.Cut:
 			own = ownAudioRestore
 		}
-		res.TagCarry = c.carryTags(ctx, req.Input, deliver, req.Output.path, appliedCutFrom(pres), own, pres.SourceLoss.JoinedTags, em)
+		from := c.readTagSource(ctx, req.Input, pres.SourceJoined, appliedCutFrom(pres))
+		res.TagCarry = c.carryTags(ctx, from, deliver, req.Output.path, own, em)
+		res.JoinedStreams = from.joinedStreams(pres.SourceLoss.Joined)
 	}
 
 	em.stage(StageFinalizing)
@@ -234,14 +236,18 @@ func (c *Client) ProbeAudio(ctx context.Context, path string) (AudioProbe, error
 // as a packet copy, the way FormatCopy delivers it. The codec has to be one a
 // container carries unchanged, and the stream's own shape has to survive the
 // trip: a Vorbis stream that starts before time zero copies into Matroska and
-// not into Ogg, which cannot state the trim. It reads headers only.
+// not into Ogg, which cannot state the trim. And the copy has to hold all the
+// file does, which one of a rip that goes on in a stream of another codec does
+// not (Result.UnplayedBytes). It reads headers, and walks the file where they
+// cannot say: an MP3, a Matroska file, a chained Ogg one.
 //
 // A caller about to ask for a copy the user did not name, because the file is
 // already in the format they did name, asks this first and leaves the request
-// as named when the answer is no; Process then encodes it.
+// as named when the answer is no; Process then hands the file over whole where
+// it already is the output, copies what plays, or encodes it.
 func (c *Client) CanCopy(ctx context.Context, input, output string) (bool, error) {
-	ok, _, err := c.engine().CopyPlans(ctx, input, output)
-	return ok, err
+	plan, err := c.engine().CopyPlans(ctx, input, output)
+	return plan.OK && plan.Unplayed == 0, err
 }
 
 // AlbumLoudnessResult reports a group loudness measurement plus per-track
@@ -430,6 +436,9 @@ type AlbumProcessResult struct {
 	// UnplayedBytes counts, in track order, how far each track's input goes
 	// on in a stream that does not play; see Result.UnplayedBytes.
 	UnplayedBytes []int64
+	// JoinedStreams lists, in track order, the streams joined into each
+	// track's input; see Result.JoinedStreams.
+	JoinedStreams [][]JoinedStream
 	// Delivered is the loudness of the normalized album. It is measured, over the
 	// written outputs, only where a measurement is the sole way to know it: a
 	// boosting gain in PeakLimit mode, where the true-peak limiter gives back an
@@ -615,10 +624,10 @@ func (c *Client) ProcessAlbum(ctx context.Context, tracks []AlbumTrack, target f
 			break
 		}
 		// A question that fails takes the copy, which reports the failure.
-		if ok, why, cerr := runner.CopyPlans(ctx, tracks[i].Input, tracks[i].Output); !ok && cerr == nil {
+		if plan, cerr := runner.CopyPlans(ctx, tracks[i].Input, tracks[i].Output); !plan.OK && cerr == nil {
 			headerGain = false
 			copyDeclined = fmt.Sprintf("%s is already opus, but %s, so the album was re-encoded to opus: a second lossy generation; a lossless --format loses nothing further",
-				filepath.Base(tracks[i].Input), cmp.Or(why, "its packets cannot be copied into this container unchanged"))
+				filepath.Base(tracks[i].Input), cmp.Or(plan.Declined, "its packets cannot be copied into this container unchanged"))
 			break
 		}
 	}
@@ -639,6 +648,7 @@ func (c *Client) ProcessAlbum(ctx context.Context, tracks []AlbumTrack, target f
 		TagCarry:        make([]*TagCarry, len(tracks)),
 		InputLoss:       make([]*InputLoss, len(tracks)),
 		UnplayedBytes:   make([]int64, len(tracks)),
+		JoinedStreams:   make([][]JoinedStream, len(tracks)),
 	}
 	for i, l := range perTrack {
 		res.PerTrack[i] = loudnessInfo(l)
@@ -712,7 +722,9 @@ func (c *Client) ProcessAlbum(ctx context.Context, tracks []AlbumTrack, target f
 		case headerGain:
 			own = ownAudioRestore
 		}
-		res.TagCarry[i] = c.carryTags(ctx, t.Input, t.Output, t.Output, nil, own, tres.Loss.JoinedTags, tem)
+		from := c.readTagSource(ctx, t.Input, tres.Loss.Joined, nil)
+		res.TagCarry[i] = c.carryTags(ctx, from, t.Output, t.Output, own, tem)
+		res.JoinedStreams[i] = from.joinedStreams(tres.Loss.Joined)
 		carry.observe(em, tem.collected())
 		res.Outputs[i] = t.Output
 	}
@@ -985,15 +997,15 @@ func probeAudio(ctx context.Context, r *media.Runner, path string) albumProbe {
 
 // albumShortDecode refuses a member whose measurement covers materially less
 // than the track. The engine counts two ways a read can look whole and not
-// be: silence where damage took the audio (a FLAC keeps its length through a
-// hole), and a file that ends short of the length its header declares, whose
-// length the probe restates to what is there. The third it leaves to the
-// lengths: a read that stops short of what the container states exactly, the
-// way a damaged Ogg page takes its packets with it. Every track in an album
-// shares one gain, so a figure computed over the 60% of a track that decodes
-// would normalize the whole record against a number that describes nothing; a
-// single file warns past the same damage and delivers what read, because
-// there the user gets the audio and the warning together.
+// be: silence where damage took the audio (a FLAC or an AAC stream keeps its
+// length through a hole), and a file that ends short of the length its header
+// declares, whose length the probe restates to what is there. The third it
+// leaves to the lengths: a read that stops short of what the container states
+// exactly, the way a damaged Ogg page takes its packets with it. Every track in
+// an album shares one gain, so a figure computed over the 60% of a track that
+// decodes would normalize the whole record against a number that describes
+// nothing; a single file warns past the same damage and delivers what read,
+// because there the user gets the audio and the warning together.
 //
 // The two checks do not overlap. The declared length is the probe's, and one
 // the probe restated already has the truncation out of it, so a read that

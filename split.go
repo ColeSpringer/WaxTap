@@ -189,6 +189,9 @@ type SplitResult struct {
 	// the end of its track in a stream that does not play, on the piece that
 	// runs to that end and zero on the others; see Result.UnplayedBytes.
 	UnplayedBytes []int64
+	// JoinedStreams lists, in piece order, the streams joined into the rip
+	// that each piece is of; see Result.JoinedStreams.
+	JoinedStreams [][]JoinedStream
 	Warnings      []Warning
 }
 
@@ -421,17 +424,16 @@ func (c *Client) Split(ctx context.Context, plan *SplitPlan, outputs []string, s
 		return nil, fmt.Errorf("waxtap.Split: %w", err)
 	}
 	res := &SplitResult{Outputs: make([]string, len(outputs)), TagCarry: make([]*TagCarry, len(outputs)), InputLoss: make([]*InputLoss, len(outputs)),
-		UnplayedBytes: make([]int64, len(outputs))}
+		UnplayedBytes: make([]int64, len(outputs)), JoinedStreams: make([][]JoinedStream, len(outputs))}
 	em := newEmitter(nil, "")
 	var carry albumCarryWarns
 	var levels albumLevels
 	damaged := albumInputRemarks{code: WarnInputDamage}
 	noted := albumInputRemarks{code: WarnInputNote}
-	// joined is the streams joined into the rip whose tags nothing reads: the
-	// most any piece's read passed, each stating the count from the rip's
-	// start. A rip of a stream is such a file, a song a link, and a ripper
-	// that keeps it whole writes the sheet beside it.
-	joined := 0
+	// joined is the streams joined into the rip, each tagging the pieces that
+	// are of it. A rip of a radio stream is such a file, a song a link, and a
+	// ripper that keeps it whole writes the sheet beside it.
+	joined := held.Joined(plan.Rate)
 	// One probe of the rip, for the facts every piece shares: the source codec
 	// (a lossy rip's decode can overshoot, which the clipping policy suppresses)
 	// and the engine's remarks on the file.
@@ -460,30 +462,24 @@ func (c *Client) Split(ctx context.Context, plan *SplitPlan, outputs []string, s
 		res.InputLoss[i] = inputLossOf(sres.Loss)
 		res.UnplayedBytes[i] = sres.Loss.UnplayedBytes
 		damaged.observe(out, inputDamageNote(sres.Loss.Lead(sres.InputWarnings)), sres.Loss.Counted())
-		joined = max(joined, sres.Loss.JoinedTags)
 		unplayed.UnplayedBytes = max(unplayed.UnplayedBytes, sres.Loss.UnplayedBytes)
 		levels.observe(out, in.codec, sres.Levels)
 		tem := newEmitter(nil, "")
-		tc, terr := c.splitTags(ctx, plan, i, out, tem)
+		// The piece is one kept span of the rip, so the rip's chapters and synced
+		// lyrics are remapped onto it the way a cut's are: shifted to the piece's
+		// own timeline, dropped where the piece does not hold them. Carried as
+		// they stand they would point at disc positions the piece never had.
+		from := c.readTagSource(ctx, plan.Input, joined, plan.pieceCut(i))
+		tc, terr := c.splitTags(ctx, plan, i, out, from, tem)
 		if terr != nil {
 			tem.warn(WarnTagCarry, fmt.Sprintf("could not write the sheet's metadata onto %s: %v", filepath.Base(out), terr))
 		}
-		res.TagCarry[i] = tc
+		res.TagCarry[i], res.JoinedStreams[i] = tc, from.joinedStreams(sres.Loss.Joined)
 		carry.observe(em, tem.collected())
 		res.Outputs[i] = out
 	}
 	noted.observe(plan.Input, inputNote(unplayed.LeadNotes(in.notes)), false)
 	carry.warn(em)
-	if joined > 0 {
-		// Every piece is tagged from the stream the rip's tags are read from.
-		for i := range res.TagCarry {
-			if res.TagCarry[i] == nil {
-				res.TagCarry[i] = &TagCarry{}
-			}
-			res.TagCarry[i].JoinedTags = joined
-		}
-		em.warn(WarnTagCarry, joinedTagsNote(joined, false)+", so no piece carries them")
-	}
 	damaged.warn(em)
 	noted.warn(em)
 	levels.warn(em, PeakCap)
@@ -491,21 +487,22 @@ func (c *Client) Split(ctx context.Context, plan *SplitPlan, outputs []string, s
 	return res, nil
 }
 
-// splitTags writes a piece's metadata: the rip's own tags and pictures carried
-// first (the transfer, own-audio values dropped since the audio was
-// re-encoded), then the sheet's fields on top. Per-track fields (title, ISRC,
+// splitTags writes a piece's metadata: the rip's own tags and pictures, as from
+// read them, carried first (the transfer, own-audio values dropped since the
+// audio was re-encoded), then the sheet's fields on top. Per-track fields (title, ISRC,
 // the numbering) are the sheet's whether or not it filled them in, since the
 // rip's own describe the whole disc; the artist falls back to the disc's
 // performer, which is the track's on an ordinary rip. Disc-level fields fill
 // only where the rip carried none, since a tagged rip usually knows its album
 // better than a REM line does.
-func (c *Client) splitTags(ctx context.Context, plan *SplitPlan, i int, out string, em *emitter) (*TagCarry, error) {
+//
+// A piece that is one of the streams joined into the rip (from.own) carries that
+// song's own tags instead, which describe the piece: its title and ISRC stand
+// where the sheet states none, and its artist where the sheet names no more than
+// the disc's performer, unless an ID3v1 tag cut that very name short.
+func (c *Client) splitTags(ctx context.Context, plan *SplitPlan, i int, out string, from tagSource, em *emitter) (*TagCarry, error) {
 	p := plan.Pieces[i]
-	// The piece is one kept span of the rip, so the rip's chapters and synced
-	// lyrics are remapped onto it the way a cut's are: shifted to the piece's
-	// own timeline, dropped where the piece does not hold them. Carried as
-	// they stand they would point at disc positions the piece never had.
-	tc := c.carryTags(ctx, plan.Input, out, out, plan.pieceCut(i), ownAudioDrop, 0, em)
+	tc := c.carryTags(ctx, from, out, out, ownAudioDrop, em)
 	doc, err := waxlabel.ParseFile(ctx, out)
 	if err != nil {
 		return tc, err
@@ -526,6 +523,10 @@ func (c *Client) splitTags(ctx context.Context, plan *SplitPlan, i int, out stri
 	// piece would label every track with the album's name. The carry wrote
 	// the rip's and reported it carried, so one the sheet's value replaces,
 	// or leaves empty, is reported left off.
+	why := "not carried; the rip's value describes the whole disc, and the piece takes the cue sheet's"
+	if from.own {
+		why = "not carried; the piece takes the cue sheet's"
+	}
 	take := func(k tag.Key, v string) {
 		have, had := doc.Get(k)
 		switch {
@@ -536,11 +537,15 @@ func (c *Client) splitTags(ctx context.Context, plan *SplitPlan, i int, out stri
 			ed.Clear(k)
 		}
 		if had {
-			tc.leftOff(string(k), "not carried; the rip's value describes the whole disc, and the piece takes the cue sheet's")
+			tc.leftOff(string(k), why)
 		}
 	}
-	take(tag.Title, p.Title)
-	take(tag.ISRC, p.ISRC)
+	if p.Title != "" || !from.own {
+		take(tag.Title, p.Title)
+	}
+	if p.ISRC != "" || !from.own {
+		take(tag.ISRC, p.ISRC)
+	}
 	if p.Track == 0 {
 		// Audio ahead of track 1 is no track of the disc's, so it has no
 		// number, whether the sheet left it unnamed (the lead-in) or wrote it
@@ -557,7 +562,10 @@ func (c *Client) splitTags(ctx context.Context, plan *SplitPlan, i int, out stri
 		}
 		take(tag.TrackTotal, total)
 	}
-	if p.Performer != "" {
+	switch artist, has := doc.Get(tag.Artist); {
+	case p.Performer == "":
+	case from.own && has && p.Performer == plan.Album.Performer && !id3v1Keeps(artist[0], p.Performer):
+	default:
 		take(tag.Artist, p.Performer)
 	}
 	fill(tag.Album, plan.Album.Title)

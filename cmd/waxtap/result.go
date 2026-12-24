@@ -154,6 +154,9 @@ func renderResultHuman(env *appEnv, res *waxtap.Result) {
 	if effects := effectSummary(res); effects != "" {
 		env.printf("Applied:  %s\n", effects)
 	}
+	if len(res.JoinedStreams) > 1 {
+		env.printf("Joined:   %s\n", joinedSummary(res.JoinedStreams))
+	}
 	if res.TagCarry != nil {
 		env.printf("Metadata: %s\n", carrySummary(res.TagCarry))
 	}
@@ -386,7 +389,8 @@ type warningJSON struct {
 // is absent when no carry ran; error stands in for the items when the carry
 // itself failed. joinedTags counts the streams joined into the input (a
 // chained Ogg rip's later songs, chapters joined into one MP3) whose tags
-// were not read, and is absent when none was counted.
+// were not read, of a cut or a split piece those it keeps more than half of,
+// and is absent when none was counted.
 type tagCarryJSON struct {
 	Items      []carryItemJSON `json:"items,omitempty"`
 	Error      string          `json:"error,omitempty"`
@@ -441,6 +445,49 @@ func inputLossToJSON(l *waxtap.InputLoss) *inputLossJSON {
 	return &inputLossJSON{LostSamples: l.LostSamples, TruncatedSamples: l.TruncatedSamples, SampleRate: l.SampleRate}
 }
 
+// joinedStreamJSON is one entry of a document's joinedStreams: a stream joined
+// into a local input, where the output plays it, in seconds, and its bytes in
+// the input, which are a file of its own. tagsUnread marks one whose tags the
+// output lacks; tagCarry.joinedTags counts them, less those a cut keeps little
+// of.
+type joinedStreamJSON struct {
+	StartSeconds    float64 `json:"startSeconds"`
+	DurationSeconds float64 `json:"durationSeconds"`
+	ByteStart       int64   `json:"byteStart"`
+	ByteEnd         int64   `json:"byteEnd"`
+	TagsUnread      bool    `json:"tagsUnread"`
+}
+
+func joinedStreamsToJSON(streams []waxtap.JoinedStream) []joinedStreamJSON {
+	var out []joinedStreamJSON
+	for _, s := range streams {
+		out = append(out, joinedStreamJSON{StartSeconds: s.Start.Seconds(), DurationSeconds: s.Duration.Seconds(),
+			ByteStart: s.ByteStart, ByteEnd: s.ByteEnd, TagsUnread: s.TagsUnread})
+	}
+	return out
+}
+
+// joinedSummary says how many streams the output was joined from and where each
+// starts, to the millisecond, which is as fine as a cut point needs to be. A
+// long recording's list is cut short; --json has the rest.
+func joinedSummary(streams []waxtap.JoinedStream) string {
+	const shown = 8
+	var starts []string
+	for _, s := range streams[:min(len(streams), shown)] {
+		at := s.Start.Round(time.Millisecond)
+		clock := humanDuration(at.Truncate(time.Second))
+		if ms := at % time.Second / time.Millisecond; ms > 0 {
+			clock += fmt.Sprintf(".%03d", ms)
+		}
+		starts = append(starts, clock)
+	}
+	line := countOf(len(streams), "stream") + ", at " + strings.Join(starts, ", ")
+	if more := len(streams) - shown; more > 0 {
+		line += fmt.Sprintf(" and %d more", more)
+	}
+	return line
+}
+
 type resultJSON struct {
 	SchemaVersion int    `json:"schemaVersion"`
 	SourceKind    string `json:"sourceKind"`
@@ -483,8 +530,12 @@ type resultJSON struct {
 	// link of another codec), beside the input-note warning that words it.
 	// Absent when there is no such stream; the album, split and batch
 	// documents carry the same key on each track, piece and item.
-	UnplayedBytes int64         `json:"unplayedBytes,omitempty"`
-	Warnings      []warningJSON `json:"warnings,omitempty"`
+	UnplayedBytes int64 `json:"unplayedBytes,omitempty"`
+	// JoinedStreams lists the streams joined into a local input; see
+	// joinedStreamJSON. Absent for an input of one. The album, split and batch
+	// documents carry it on each track, piece and item.
+	JoinedStreams []joinedStreamJSON `json:"joinedStreams,omitempty"`
+	Warnings      []warningJSON      `json:"warnings,omitempty"`
 	// Notes are the run's note: diagnostics, in the same {code, detail} shape as
 	// Warnings. They were stderr-only and --quiet-gated, so --json --quiet, the
 	// combination a script is most likely to use, saw none of them.
@@ -518,6 +569,7 @@ func resultToJSON(res *waxtap.Result) resultJSON {
 	out.TagCarry = tagCarryToJSON(res.TagCarry)
 	out.InputLoss = inputLossToJSON(res.InputLoss)
 	out.UnplayedBytes = res.UnplayedBytes
+	out.JoinedStreams = joinedStreamsToJSON(res.JoinedStreams)
 	if res.Loudness != nil {
 		lj := &loudnessJSON{Target: jsonFloat(res.Loudness.Target)}
 		lj.Input = loudnessInfoToJSON(res.Loudness.Input)

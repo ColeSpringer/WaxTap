@@ -684,6 +684,33 @@ func TestRemapChaptersOnTheDestination(t *testing.T) {
 	}
 }
 
+// The chapters of one of several joined files end where the output leaves it, one
+// with no end or a late one included. Where nothing follows the file, its last
+// chapter is left to end with the output.
+func TestRemapChaptersOfAJoinedFile(t *testing.T) {
+	const ms = time.Millisecond
+	file := cutrange.Range{Start: 2000 * ms, End: 4400 * ms}
+	for _, tc := range []struct {
+		name string
+		to   time.Duration // of a cut from the file's start
+		end  time.Duration // its last chapter states
+		want time.Duration
+	}{
+		{"to its end", 6000 * ms, 2400 * ms, 2400 * ms},
+		{"to its end rounded up", 6000 * ms, 3000 * ms, 2400 * ms},
+		{"with no end", 6000 * ms, 0, 2400 * ms},
+		{"with nothing behind it", 4400 * ms, 2400 * ms, 0},
+		{"with under a millisecond behind it", 4400*ms + 400*time.Microsecond, 2400 * ms, 0},
+	} {
+		cut := (&appliedCut{keeps: []cutrange.Range{{Start: file.Start, End: tc.to}}, total: 6000 * ms}).on(file)
+		chs := []waxlabel.Chapter{{End: 1200 * ms, Title: "a"}, {Start: 1200 * ms, End: tc.end, Title: "b"}}
+		want := []waxlabel.Chapter{{End: 1200 * ms, Title: "a"}, {Start: 1200 * ms, End: tc.want, Title: "b"}}
+		if got := remapChaptersOn(chs, cut, chapterDest{step: ms, srcEnd: file.Duration()}); !slices.Equal(got, want) {
+			t.Errorf("%s: %+v, want %+v", tc.name, got, want)
+		}
+	}
+}
+
 // A FLAC's channel mask tag says where its channels play, and FLAC reads 5.1
 // without it as the side pair: ffmpeg writes it for back speakers. WaxLabel
 // leaves it off a transfer with the encoder's stamps, so a re-encode that

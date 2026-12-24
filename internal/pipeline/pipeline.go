@@ -186,12 +186,17 @@ type Result struct {
 	// ran, at that file's rate; the measurement's for a measure-only run and
 	// for a header-gain copy, whose short-decode note is judged against the
 	// measurement; else what opening the file settled, for a run that read
-	// nothing. It carries the read's two counts of an input that is whole too:
+	// nothing. It carries what the read found of an input that is whole too:
 	// the bytes of a stream behind the track that did not play, which lead
 	// SourceNotes when the caller words them (media.Loss.LeadNotes), and the
-	// joined streams whose tags nothing reads. Zero for an input the result
-	// holds all of.
+	// joined streams the output's audio is of, where the output plays them.
 	SourceLoss media.Loss
+	// SourceJoined lists the streams joined into the input, each whole, where
+	// the input plays them: SourceLoss's own list when no cut ran, since the
+	// output then holds them all, and the measurement's ahead of a cut, whose
+	// Keeps say how much of each the output holds. Nil for an input of one
+	// stream, and when no output was written.
+	SourceJoined []media.JoinedStream
 	// SourceNotes are the engine's remarks on an input that is not damaged
 	// (media.ProbeResult.Notes): what it did with a well-formed file. The
 	// probe's list is the whole of it: the engine raises every note when it
@@ -803,6 +808,7 @@ func Run(ctx context.Context, r *media.Runner, input, output string, spec Spec, 
 				RequireCopyFormat:  remux,
 				SpliceTrims:        spec.CutMode == media.ModeCopyExact,
 				Encode:             fallback,
+				MaxChannels:        spec.Downmix,
 				Source:             source,
 			})
 			if err != nil {
@@ -816,17 +822,7 @@ func Run(ctx context.Context, r *media.Runner, input, output string, spec Spec, 
 			res.CutDeclined = cres.Declined
 			res.Levels = cres.Levels
 			res.SourceLoss = cres.Loss
-			if source.Samples > 0 {
-				// The measurement's walk of the whole source counted these
-				// once. A decoded cut opens the source once a kept span, and
-				// the engine adds the spans' counts of joined streams up as
-				// it does for members that are files of their own; a packet
-				// cut's result states no stream behind the track's end.
-				res.SourceLoss.JoinedTags = short.JoinedTags
-				if keeps[len(keeps)-1].End >= total {
-					res.SourceLoss.UnplayedBytes = short.UnplayedBytes
-				}
-			}
+			res.SourceJoined = short.Joined
 			res.SourceWarnings = mergeSourceWarnings(res.SourceWarnings, cres.InputWarnings)
 			// A copy cut that fell back to a re-encode (the packet copy declined;
 			// res.CutDeclined says why) reports the encode it actually produced.
@@ -850,6 +846,7 @@ func Run(ctx context.Context, r *media.Runner, input, output string, spec Spec, 
 			res.Levels = tres.Levels
 			res.TrimDropped = tres.TrimDropped
 			res.SourceLoss = tres.Loss
+			res.SourceJoined = tres.Loss.Joined
 			res.SourceWarnings = mergeSourceWarnings(res.SourceWarnings, tres.InputWarnings)
 		}
 		return err
@@ -1011,8 +1008,8 @@ func writeHeaderGain(ctx context.Context, r *media.Runner, input, output string,
 // question that fails is answered yes: the copy then runs and reports the
 // failure as its own, where a no here would hide it behind an encode.
 func copyPlans(ctx context.Context, r *media.Runner, input, output string) (ok bool, why string) {
-	ok, why, err := r.CopyPlans(ctx, input, output)
-	return ok || err != nil, why
+	plan, err := r.CopyPlans(ctx, input, output)
+	return plan.OK || err != nil, plan.Declined
 }
 
 // copyPlansFor is copyPlans for the keep rule, recording a decline on res.

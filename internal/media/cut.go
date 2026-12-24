@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"slices"
 	"strings"
@@ -76,6 +77,10 @@ type CutSpec struct {
 	// explicit copy request rather than re-encoding.
 	SpliceTrims bool
 	Encode      Spec
+	// MaxChannels is the width a downmix asked for, 0 for none. The caller found
+	// nothing to fold in the channels the source opens with, and a later link of
+	// a chained one may be wider: a copy of that link is declined.
+	MaxChannels int
 	// Source is the length a read of the source delivers, when the caller
 	// measured it (Runner.MeasureLength) because the headers only claim a
 	// length. The composed timeline holds every span to it, in both directions:
@@ -146,10 +151,14 @@ const (
 	// close together, a trim the walk could not place) or the packet walk
 	// could not index the source.
 	DeclinedCut
-	// DeclinedChained: the source is a chained stream, links that each open
-	// with their own headers (a recording of an Icecast stream), which no
-	// packet copy carries.
+	// DeclinedChained: the cut keeps more than one link of a chained stream (a
+	// recording of an Icecast stream), and no packet copy carries two links'
+	// headers. A cut that stays in one copies (cutLink).
 	DeclinedChained
+	// DeclinedFold: the link of a chained stream that the cut keeps has more
+	// channels than the downmix leaves (CutSpec.MaxChannels), which a decode
+	// folds as the request asked.
+	DeclinedFold
 )
 
 // String spells the decline, for a log line or a test failure that would
@@ -166,6 +175,8 @@ func (d CopyDecline) String() string {
 		return "cut"
 	case DeclinedChained:
 		return "chained"
+	case DeclinedFold:
+		return "fold"
 	default:
 		return "none"
 	}
@@ -185,7 +196,9 @@ func copyRefusal(why CopyDecline) string {
 	case DeclinedCut:
 		return "the packet cut declined this cut's shape: a span must hold a whole packet, spans must not sit too close together, and the packet walk must index the source"
 	case DeclinedChained:
-		return chainedCause
+		return "it keeps more than one link of a chained stream (a radio recording's songs, each with its own headers), which no copy carries"
+	case DeclinedFold:
+		return "the song it keeps has channels for the downmix to fold, which a copy leaves as they are"
 	default:
 		return fmt.Sprintf("this source codec cannot be cut in place (%s can)", strings.Join(waxflow.CutFormats(), " and "))
 	}
@@ -214,11 +227,9 @@ type CutResult struct {
 	// short in its last page says so when it is opened.
 	InputWarnings []string
 	// Loss is the engine's count of what the kept spans lost; see Result.Loss.
-	// A hole inside a removed span is not in it, and a truncation only when
-	// the last span runs to the end of the source. Its two counts of a whole
-	// source are not a cut's to trust: a decoded cut of several spans adds the
-	// joined streams up once a span, and a packet cut states no unplayed
-	// stream, so the pipeline takes both from its measurement.
+	// A hole inside a removed span is not in it, a truncation or a stream
+	// that does not play only when the last span runs to the end of the
+	// source, and of the joined streams those the kept spans play.
 	Loss Loss
 	// Keeps are the spans the output really holds, on the source timeline. A
 	// packet copy snaps each interior join inward to the packet grid and
@@ -362,11 +373,16 @@ type remuxOutcome struct {
 // positional reader, so a second open costs nothing and neither open disturbs
 // the other.
 func (r *Runner) cutRemux(ctx context.Context, src container.Source, hint, outExt string, spec CutSpec, dst *tempfile.File) (remuxOutcome, error) {
-	keeps, total := spec.Keeps, spec.Total
 	if err := r.acquire(ctx); err != nil {
 		return remuxOutcome{}, err
 	}
 	defer r.release()
+	return r.cutPackets(ctx, src, hint, outExt, spec, dst)
+}
+
+// cutPackets is cutRemux under the slot it holds.
+func (r *Runner) cutPackets(ctx context.Context, src container.Source, hint, outExt string, spec CutSpec, dst *tempfile.File) (remuxOutcome, error) {
+	keeps, total := spec.Keeps, spec.Total
 	demux, info, err := format.OpenDemuxer(src, hint, nil)
 	if err != nil {
 		return remuxOutcome{}, fmt.Errorf("%w: %v", waxerr.ErrUnsupportedInput, err)
@@ -401,6 +417,14 @@ func (r *Runner) cutRemux(ctx context.Context, src container.Source, hint, outEx
 		return r.declineCopy(spec, DeclinedCut)
 	}
 	track = walked
+	if spec.MaxChannels > 0 && track.Fmt.Channels > spec.MaxChannels {
+		return r.declineCopy(spec, DeclinedFold)
+	}
+	if track.Chained > 0 {
+		if link, ok := linkHolding(joinedStreams(container.JoinedOf(demux), track.Fmt.Rate), keeps); ok {
+			return r.cutLink(ctx, src, demux, link, hint, outExt, spec, dst)
+		}
+	}
 	spans := toSpans(keeps, total, track.Fmt.Rate)
 	opts := waxflow.TranscodeOptions{Format: outFormat, Container: containerFor(outFormat, outExt), SpliceTrims: spec.SpliceTrims}
 
@@ -439,7 +463,7 @@ func (r *Runner) cutRemux(ctx context.Context, src container.Source, hint, outEx
 		why := DeclinedCut
 		switch {
 		case track.Chained > 0:
-			// Declined into every container, whatever the spans.
+			// Declined into every container: the spans are not one link's.
 			why = DeclinedChained
 		case track.Codec == codec.HEAAC && spans[0].From > 0:
 			// The one rule WaxFlow states in a Debug log and nowhere a
@@ -478,6 +502,55 @@ func (r *Runner) cutRemux(ctx context.Context, src container.Source, hint, outEx
 	}
 	landed, snaps, snapMax := landedKeeps(keeps, spans, landedSpans, track.Fmt.Rate)
 	return remuxOutcome{done: true, keeps: landed, snaps: snaps, snapMax: snapMax, found: sourceWarnings(tres.InputWarnings), loss: lossOf(tres)}, nil
+}
+
+// linkHolding is the one stream of streams that keeps hold any audio of. A cut
+// point is taken to a millisecond, which is how finely a caller may have read
+// where a stream starts: less than that of a neighbor is not kept audio.
+func linkHolding(streams []JoinedStream, keeps []cutrange.Range) (link JoinedStream, ok bool) {
+	const slack = time.Millisecond
+	i := slices.IndexFunc(streams, func(s JoinedStream) bool {
+		return !slices.ContainsFunc(keeps, func(k cutrange.Range) bool {
+			end := s.Start + s.Duration
+			return k.Start < s.Start-slack || k.End > end+slack || k.End <= s.Start || k.Start >= end
+		})
+	})
+	if i < 0 {
+		return JoinedStream{}, false
+	}
+	return streams[i], true
+}
+
+// cutLink is cutPackets for a cut that keeps audio of link alone, one of the
+// links of the chained stream demux reads whole. No copy carries the headers of
+// two, but one link's bytes are a file of its own, so the cut is made of that
+// file and reported on the source's timeline.
+func (r *Runner) cutLink(ctx context.Context, src container.Source, demux container.Demuxer, link JoinedStream, hint, outExt string, spec CutSpec, dst *tempfile.File) (remuxOutcome, error) {
+	toEnd := spec.Keeps[len(spec.Keeps)-1].End >= spec.Total
+	keeps := make([]cutrange.Range, len(spec.Keeps))
+	for i, k := range spec.Keeps {
+		keeps[i] = cutrange.Range{Start: max(k.Start-link.Start, 0), End: min(k.End-link.Start, link.Duration)}
+	}
+	spec.Keeps, spec.Total = keeps, link.Duration
+	out, err := r.cutPackets(ctx, io.NewSectionReader(src, link.Offset, link.End-link.Offset), hint, outExt, spec, dst)
+	if err != nil || !out.done {
+		return out, err
+	}
+	at := time.Duration(0)
+	for i, k := range out.keeps {
+		kept := link
+		kept.Start, kept.Duration = at, k.Duration()
+		out.loss.Joined = append(out.loss.Joined, kept)
+		at += k.Duration()
+		out.keeps[i] = cutrange.Range{Start: k.Start + link.Start, End: k.End + link.Start}
+	}
+	// The walk of the whole found the link's damage already, at its place in
+	// the file, and what the file goes on with behind its last link.
+	out.found = nil
+	if toEnd {
+		out.loss.UnplayedBytes = container.UnplayedOf(demux)
+	}
+	return out, nil
 }
 
 // declineCopy is the answer when WaxFlow will not packet-cut this cut, with

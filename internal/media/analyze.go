@@ -176,8 +176,8 @@ type Length struct {
 	// declares past the end of what the file holds, known here for a payload
 	// a probe leaves unwalked, where ProbeResult.Loss is still zero, and, of
 	// a file that is whole, the stream behind its track that does not play
-	// and the joined streams whose tags nothing reads. No lost count: a
-	// measurement delivers nothing.
+	// and the streams joined into it, each whole. No lost count: a measurement
+	// delivers nothing.
 	Loss Loss
 	// Counted says the count came from decoding the whole file, the one route
 	// left for a source whose headers and positions only state times (WMA
@@ -185,29 +185,42 @@ type Length struct {
 	// delivers less is then the engine disagreeing with itself, not the file
 	// holding less than it said; see Measured.
 	Counted bool
+
+	joined []container.JoinedStream // Loss.Joined as the engine lists it, for Measured
 }
 
 // Measured is a source's length as a measurement found it, in the form a cut
-// or a span is held to it: the count, and whether it came from decoding the
-// file (Length.Counted). The zero value means nobody measured. A measurement
-// of no samples is never carried in one: every caller refuses a file that
-// holds no audio before it has a span to hold to it.
+// or a span is held to it: the count, whether it came from decoding the file
+// (Length.Counted), and the streams joined into it, which a span lists its own
+// of from here, since its read may stop short of what tells of them. The zero
+// value means nobody measured. A measurement of no samples is never carried in
+// one: every caller refuses a file that holds no audio before it has a span to
+// hold to it.
 type Measured struct {
 	Samples int64
 	Counted bool
+
+	joined []container.JoinedStream
 }
 
 // Measured is the length as a cut carries it.
-func (l Length) Measured() Measured { return Measured{Samples: l.Samples, Counted: l.Counted} }
+func (l Length) Measured() Measured {
+	return Measured{Samples: l.Samples, Counted: l.Counted, joined: l.joined}
+}
+
+// Joined is the streams joined into the source, each whole, at rate, its sample
+// rate; nil for a source of one stream and for one nobody measured, which is
+// one whose headers count it, as those of a joined file do not.
+func (m Measured) Joined(rate int) []JoinedStream { return joinedStreams(m.joined, rate) }
 
 // track is the measurement as WaxFlow takes it (waxflow.SliceMeasured): the
-// count and how it was taken, or a track with no length for the zero value,
-// which leaves the source's own declaration alone.
+// count, how it was taken and the joined streams, or a track with no length
+// for the zero value, which leaves the source's own declaration alone.
 func (m Measured) track() container.Track {
 	if m.Samples <= 0 {
 		return container.Track{Samples: -1}
 	}
-	return container.Track{Samples: m.Samples, SamplesCounted: m.Counted}
+	return container.Track{Samples: m.Samples, SamplesCounted: m.Counted, Joined: m.joined}
 }
 
 // MeasureLength is the length input really has: the measurement a timeline
@@ -258,6 +271,7 @@ func (r *Runner) MeasureLength(ctx context.Context, input string) (Length, error
 		Notes:    sourceWarnings(info.Notes),
 		Loss:     infoLoss(info, t.Fmt.Rate),
 		Counted:  t.SamplesCounted,
+		joined:   t.Joined,
 	}, nil
 }
 
