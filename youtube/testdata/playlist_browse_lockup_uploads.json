@@ -1,0 +1,417 @@
+{
+  "responseContext": { "visitorData": "Cgtsb..." },
+  "metadata": { "playlistMetadataRenderer": { "title": "Uploads from Channel A" } },
+  "header": { "playlistHeaderRenderer": { "numVideosText": { "runs": [{ "text": "6,224" }, { "text": " videos" }] }, "ownerText": { "runs": [{ "text": "Channel A" }] } } },
+  "contents": {
+    "twoColumnBrowseResultsRenderer": {
+      "tabs": [
+        {
+          "tabRenderer": {
+            "content": {
+              "sectionListRenderer": {
+                "contents": [
+                  {
+                    "itemSectionRenderer": {
+                      "contents": [
+                        {
+                          "lockupViewModel": {
+                            "contentId": "dummyVideo0",
+                            "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                            "contentImage": {
+                              "thumbnailViewModel": {
+                                "overlays": [
+                                  {
+                                    "thumbnailBottomOverlayViewModel": { "badges": [{ "thumbnailBadgeViewModel": { "text": "1:40", "badgeStyle": "THUMBNAIL_OVERLAY_BADGE_STYLE_DEFAULT" } }] }
+                                  }
+                                ]
+                              }
+                            },
+                            "metadata": {
+                              "lockupMetadataViewModel": {
+                                "title": { "content": "Video A" },
+                                "image": {
+                                  "decoratedAvatarViewModel": {
+                                    "a11yLabel": "Go to channel Channel A",
+                                    "rendererContext": { "commandContext": { "onTap": { "innertubeCommand": { "browseEndpoint": { "browseId": "UCaaaaaaaaaaaaaaaaaaaaaa" } } } } }
+                                  }
+                                },
+                                "metadata": {
+                                  "contentMetadataViewModel": {
+                                    "metadataRows": [
+                                      {
+                                        "metadataParts": [
+                                          {
+                                            "text": {
+                                              "content": "Channel A",
+                                              "commandRuns": [
+                                                {
+                                                  "startIndex": 0,
+                                                  "length": 9,
+                                                  "onTap": { "innertubeCommand": { "browseEndpoint": { "browseId": "UCaaaaaaaaaaaaaaaaaaaaaa" } } }
+                                                }
+                                              ]
+                                            }
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "metadataParts": [{ "text": { "content": "46K views" } }, { "text": { "content": "18 hours ago" }, "accessibilityLabel": "18 hours ago" }]
+                                      }
+                                    ]
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "lockupViewModel": {
+                            "contentId": "dummyVideo1",
+                            "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                            "contentImage": {
+                              "thumbnailViewModel": {
+                                "overlays": [
+                                  {
+                                    "thumbnailBottomOverlayViewModel": { "badges": [{ "thumbnailBadgeViewModel": { "text": "1:21:21", "badgeStyle": "THUMBNAIL_OVERLAY_BADGE_STYLE_DEFAULT" } }] }
+                                  }
+                                ]
+                              }
+                            },
+                            "metadata": {
+                              "lockupMetadataViewModel": {
+                                "title": { "content": "Stream B" },
+                                "image": {
+                                  "decoratedAvatarViewModel": {
+                                    "a11yLabel": "Go to channel Channel A",
+                                    "rendererContext": { "commandContext": { "onTap": { "innertubeCommand": { "browseEndpoint": { "browseId": "UCaaaaaaaaaaaaaaaaaaaaaa" } } } } }
+                                  }
+                                },
+                                "metadata": {
+                                  "contentMetadataViewModel": {
+                                    "metadataRows": [
+                                      {
+                                        "metadataParts": [
+                                          {
+                                            "text": {
+                                              "content": "Channel A",
+                                              "commandRuns": [
+                                                {
+                                                  "startIndex": 0,
+                                                  "length": 9,
+                                                  "onTap": { "innertubeCommand": { "browseEndpoint": { "browseId": "UCaaaaaaaaaaaaaaaaaaaaaa" } } }
+                                                }
+                                              ]
+                                            }
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "metadataParts": [
+                                          { "text": { "content": "194K views" } },
+                                          { "text": { "content": "Streamed 2 days ago" }, "accessibilityLabel": "Streamed 2 days ago" }
+                                        ]
+                                      }
+                                    ]
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "lockupViewModel": {
+                            "contentId": "dummyVideo2",
+                            "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                            "contentImage": {
+                              "thumbnailViewModel": {
+                                "overlays": [
+                                  {
+                                    "thumbnailBottomOverlayViewModel": { "badges": [{ "thumbnailBadgeViewModel": { "text": "LIVE", "badgeStyle": "THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE" } }] }
+                                  }
+                                ]
+                              }
+                            },
+                            "metadata": {
+                              "lockupMetadataViewModel": {
+                                "title": { "content": "Live C" },
+                                "image": {
+                                  "decoratedAvatarViewModel": {
+                                    "a11yLabel": "Go to channel Channel A",
+                                    "rendererContext": { "commandContext": { "onTap": { "innertubeCommand": { "browseEndpoint": { "browseId": "UCaaaaaaaaaaaaaaaaaaaaaa" } } } } }
+                                  }
+                                },
+                                "metadata": {
+                                  "contentMetadataViewModel": {
+                                    "metadataRows": [
+                                      {
+                                        "metadataParts": [
+                                          {
+                                            "text": {
+                                              "content": "Channel A",
+                                              "commandRuns": [
+                                                {
+                                                  "startIndex": 0,
+                                                  "length": 9,
+                                                  "onTap": { "innertubeCommand": { "browseEndpoint": { "browseId": "UCaaaaaaaaaaaaaaaaaaaaaa" } } }
+                                                }
+                                              ]
+                                            }
+                                          }
+                                        ]
+                                      },
+                                      { "metadataParts": [{ "text": { "content": "3.5K watching" } }] }
+                                    ]
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "lockupViewModel": {
+                            "contentId": "dummyVideo3",
+                            "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                            "contentImage": {
+                              "thumbnailViewModel": {
+                                "overlays": [
+                                  {
+                                    "thumbnailBottomOverlayViewModel": { "badges": [{ "thumbnailBadgeViewModel": { "text": "Upcoming", "badgeStyle": "THUMBNAIL_OVERLAY_BADGE_STYLE_DEFAULT" } }] }
+                                  }
+                                ]
+                              }
+                            },
+                            "metadata": {
+                              "lockupMetadataViewModel": {
+                                "title": { "content": "Upcoming D" },
+                                "image": {
+                                  "decoratedAvatarViewModel": {
+                                    "a11yLabel": "Go to channel Channel A",
+                                    "rendererContext": { "commandContext": { "onTap": { "innertubeCommand": { "browseEndpoint": { "browseId": "UCaaaaaaaaaaaaaaaaaaaaaa" } } } } }
+                                  }
+                                },
+                                "metadata": {
+                                  "contentMetadataViewModel": {
+                                    "metadataRows": [
+                                      {
+                                        "metadataParts": [
+                                          {
+                                            "text": {
+                                              "content": "Channel A",
+                                              "commandRuns": [
+                                                {
+                                                  "startIndex": 0,
+                                                  "length": 9,
+                                                  "onTap": { "innertubeCommand": { "browseEndpoint": { "browseId": "UCaaaaaaaaaaaaaaaaaaaaaa" } } }
+                                                }
+                                              ]
+                                            }
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "metadataParts": [{ "text": { "content": "8 waiting" } }, { "text": { "content": "Scheduled for 12/28/26, 11:00\u202fAM" } }]
+                                      }
+                                    ]
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "lockupViewModel": {
+                            "contentId": "dummyVideo4",
+                            "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                            "contentImage": {
+                              "thumbnailViewModel": {
+                                "overlays": [
+                                  {
+                                    "thumbnailBottomOverlayViewModel": { "badges": [{ "thumbnailBadgeViewModel": { "text": "2:46", "badgeStyle": "THUMBNAIL_OVERLAY_BADGE_STYLE_DEFAULT" } }] }
+                                  }
+                                ]
+                              }
+                            },
+                            "metadata": {
+                              "lockupMetadataViewModel": {
+                                "title": { "content": "Collaboration E" },
+                                "image": {
+                                  "avatarStackViewModel": {
+                                    "layoutType": "AVATAR_STACK_LAYOUT_CLUSTER",
+                                    "rendererContext": {
+                                      "commandContext": {
+                                        "onTap": {
+                                          "innertubeCommand": {
+                                            "showDialogCommand": {
+                                              "panelLoadingStrategy": {
+                                                "inlineContent": {
+                                                  "dialogViewModel": {
+                                                    "header": { "dialogHeaderViewModel": { "headline": { "content": "Collaborators" } } },
+                                                    "customContent": {
+                                                      "listViewModel": {
+                                                        "listItems": [
+                                                          {
+                                                            "listItemViewModel": {
+                                                              "title": { "content": "Channel A" },
+                                                              "rendererContext": {
+                                                                "commandContext": { "onTap": { "innertubeCommand": { "browseEndpoint": { "browseId": "UCaaaaaaaaaaaaaaaaaaaaaa" } } } }
+                                                              }
+                                                            }
+                                                          },
+                                                          {
+                                                            "listItemViewModel": {
+                                                              "title": { "content": "Channel B" },
+                                                              "rendererContext": {
+                                                                "commandContext": { "onTap": { "innertubeCommand": { "browseEndpoint": { "browseId": "UCbbbbbbbbbbbbbbbbbbbbbb" } } } }
+                                                              }
+                                                            }
+                                                          }
+                                                        ]
+                                                      }
+                                                    }
+                                                  }
+                                                }
+                                              }
+                                            }
+                                          }
+                                        }
+                                      }
+                                    }
+                                  }
+                                },
+                                "metadata": {
+                                  "contentMetadataViewModel": {
+                                    "metadataRows": [
+                                      { "metadataParts": [{ "text": { "content": "Channel A and Channel B" } }] },
+                                      {
+                                        "metadataParts": [{ "text": { "content": "95K views" } }, { "text": { "content": "1 month ago" }, "accessibilityLabel": "1 month ago" }]
+                                      }
+                                    ]
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "lockupViewModel": {
+                            "contentId": "dummyVideo5",
+                            "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                            "contentImage": {
+                              "thumbnailViewModel": {
+                                "overlays": [
+                                  {
+                                    "thumbnailBottomOverlayViewModel": { "badges": [{ "thumbnailBadgeViewModel": { "text": "1:26", "badgeStyle": "THUMBNAIL_OVERLAY_BADGE_STYLE_DEFAULT" } }] }
+                                  }
+                                ]
+                              }
+                            },
+                            "metadata": {
+                              "lockupMetadataViewModel": {
+                                "title": { "content": "Spherical F" },
+                                "image": {
+                                  "decoratedAvatarViewModel": {
+                                    "a11yLabel": "Go to channel Channel A",
+                                    "rendererContext": { "commandContext": { "onTap": { "innertubeCommand": { "browseEndpoint": { "browseId": "UCaaaaaaaaaaaaaaaaaaaaaa" } } } } }
+                                  }
+                                },
+                                "metadata": {
+                                  "contentMetadataViewModel": {
+                                    "metadataRows": [
+                                      {
+                                        "metadataParts": [
+                                          {
+                                            "text": {
+                                              "content": "Channel A",
+                                              "commandRuns": [
+                                                {
+                                                  "startIndex": 0,
+                                                  "length": 9,
+                                                  "onTap": { "innertubeCommand": { "browseEndpoint": { "browseId": "UCaaaaaaaaaaaaaaaaaaaaaa" } } }
+                                                }
+                                              ]
+                                            }
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "metadataParts": [{ "text": { "content": "1.4M views" } }, { "text": { "content": "8 months ago" }, "accessibilityLabel": "8 months ago" }]
+                                      },
+                                      { "badges": [{ "badgeViewModel": { "badgeText": "360°", "badgeStyle": "BADGE_DEFAULT" } }] }
+                                    ]
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "lockupViewModel": {
+                            "contentId": "dummyVideo6",
+                            "contentType": "LOCKUP_CONTENT_TYPE_STATION",
+                            "contentImage": {
+                              "collectionThumbnailViewModel": {
+                                "primaryThumbnail": {
+                                  "thumbnailViewModel": {
+                                    "overlays": [
+                                      {
+                                        "thumbnailBottomOverlayViewModel": { "badges": [{ "thumbnailBadgeViewModel": { "text": "STATION", "badgeStyle": "THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE" } }] }
+                                      }
+                                    ]
+                                  }
+                                }
+                              }
+                            },
+                            "metadata": {
+                              "lockupMetadataViewModel": {
+                                "title": { "content": "Station G" },
+                                "image": {
+                                  "decoratedAvatarViewModel": {
+                                    "a11yLabel": "Go to channel Channel A",
+                                    "rendererContext": { "commandContext": { "onTap": { "innertubeCommand": { "browseEndpoint": { "browseId": "UCaaaaaaaaaaaaaaaaaaaaaa" } } } } }
+                                  }
+                                },
+                                "metadata": {
+                                  "contentMetadataViewModel": {
+                                    "metadataRows": [
+                                      {
+                                        "metadataParts": [
+                                          {
+                                            "text": {
+                                              "content": "Channel A",
+                                              "commandRuns": [
+                                                {
+                                                  "startIndex": 0,
+                                                  "length": 9,
+                                                  "onTap": { "innertubeCommand": { "browseEndpoint": { "browseId": "UCaaaaaaaaaaaaaaaaaaaaaa" } } }
+                                                }
+                                              ]
+                                            }
+                                          }
+                                        ]
+                                      },
+                                      { "metadataParts": [{ "text": { "content": "351 watching" } }] }
+                                    ]
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "continuationItemViewModel": {
+                            "trigger": "CONTINUATION_TRIGGER_ON_ITEM_SHOWN",
+                            "continuationCommand": { "innertubeCommand": { "continuationCommand": { "token": "UPLOADS_CONT_1", "request": "CONTINUATION_REQUEST_TYPE_BROWSE" } } }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

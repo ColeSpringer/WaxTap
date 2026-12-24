@@ -23,6 +23,9 @@ type playerResponse struct {
 		Status          string `json:"status"`
 		Reason          string `json:"reason"`
 		PlayableInEmbed bool   `json:"playableInEmbed"`
+		// DesktopLegacyAgeGateReason is non-zero on an age gate, whatever the
+		// client or the locale.
+		DesktopLegacyAgeGateReason int `json:"desktopLegacyAgeGateReason"`
 	} `json:"playabilityStatus"`
 
 	StreamingData struct {
@@ -210,10 +213,15 @@ func (pr *playerResponse) playabilityError() error {
 	}
 
 	pe := ClassifyPlayability(status, reason)
-	// videoDetails.isPrivate is the one signal ClassifyPlayability cannot see: it
-	// lives beside the status, not in it.
-	if status == "LOGIN_REQUIRED" && pr.VideoDetails.IsPrivate {
-		pe.Sentinel = waxerr.ErrVideoRestricted
+	// Two flags settle a LOGIN_REQUIRED in any locale. ClassifyPlayability cannot
+	// see them: they lie beside the status and its English reason.
+	if status == "LOGIN_REQUIRED" {
+		switch {
+		case pr.VideoDetails.IsPrivate:
+			pe.Sentinel = waxerr.ErrVideoRestricted
+		case pr.PlayabilityStatus.DesktopLegacyAgeGateReason != 0:
+			pe.Sentinel = waxerr.ErrAgeRestricted
+		}
 	}
 	return pe
 }
@@ -227,11 +235,16 @@ func (pr *playerResponse) playabilityError() error {
 func ClassifyPlayability(status, reason string) *waxerr.PlayabilityError {
 	switch status {
 	case "LOGIN_REQUIRED":
-		// YouTube reuses this status for both private and age-gated videos.
-		if strings.Contains(strings.ToLower(reason), "private") {
-			return &waxerr.PlayabilityError{Status: status, Reason: reason, Sentinel: waxerr.ErrVideoRestricted}
+		// YouTube reuses this status for private videos, age gates (IOS words
+		// its own), and a bot check, which is about the session and not the video.
+		sentinel := waxerr.ErrLoginRequired
+		switch r := strings.ToLower(reason); {
+		case strings.Contains(r, "private"):
+			sentinel = waxerr.ErrVideoRestricted
+		case strings.Contains(r, "confirm your age"), strings.Contains(r, "inappropriate for some users"):
+			sentinel = waxerr.ErrAgeRestricted
 		}
-		return &waxerr.PlayabilityError{Status: status, Reason: reason, Sentinel: waxerr.ErrLoginRequired}
+		return &waxerr.PlayabilityError{Status: status, Reason: reason, Sentinel: sentinel}
 	case "AGE_CHECK_REQUIRED", "AGE_VERIFICATION_REQUIRED":
 		return &waxerr.PlayabilityError{Status: status, Reason: reason, Sentinel: waxerr.ErrAgeRestricted}
 	case "CONTENT_CHECK_REQUIRED":
@@ -259,7 +272,9 @@ func ClassifyPlayability(status, reason string) *waxerr.PlayabilityError {
 func classifyUnplayableReason(reason string) error {
 	r := strings.ToLower(reason)
 	switch {
-	// "members" (plural, as YouTube phrases it) avoids matching "remember".
+	// "members" (plural, as YouTube phrases it) avoids matching "remember". It
+	// takes in "Only Premium members can watch", which as an UNPLAYABLE
+	// ErrVideoUnavailable would pass for the throttle described below.
 	case strings.Contains(r, "members"):
 		return waxerr.ErrMembersOnly
 	case strings.Contains(r, "country") || strings.Contains(r, "region"):

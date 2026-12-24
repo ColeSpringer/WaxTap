@@ -1255,9 +1255,11 @@ func (env *appEnv) namingData(ctx context.Context, url string, df *downloadFlags
 		td.Ext = transcodeExt(tf)
 	}
 
-	// {itag} comes from the Info lookup below.
-	needItag := strings.Contains(df.template, "{itag}")
-	if td.Title != "" && extKnown && !needItag {
+	// {itag} comes from the Info lookup below, and so does an {author} the
+	// listing did not name.
+	needLookup := strings.Contains(df.template, "{itag}") ||
+		td.Author == "" && strings.Contains(df.template, "{author}")
+	if td.Title != "" && extKnown && !needLookup {
 		return td, nil // all requested template fields are already known
 	}
 

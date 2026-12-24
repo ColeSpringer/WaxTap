@@ -572,3 +572,49 @@ func TestEnumerate_RejectsAnotherPlaylistsContinuation(t *testing.T) {
 		t.Errorf("err = %v, want ErrInvalidContinuation", err)
 	}
 }
+
+// A listing credits a music video to the artist's own channel, where the player
+// names the one that uploaded it ("ArtistVEVO", "Artist - Topic"). An enriched
+// entry takes the name and the ID both from the fetch. An artist's channel feed
+// lists those uploads too, and there every entry keeps the channel asked for.
+func TestEnumerateEnrich_ChannelOfAMusicVideo(t *testing.T) {
+	const (
+		artist   = "UCbbbbbbbbbbbbbbbbbbbbbb"
+		uploader = "UCaaaaaaaaaaaaaaaaaaaaaa" // enrichOKPlayerJSON's
+	)
+	browse := `{
+		"metadata": {"playlistMetadataRenderer": {"title": "Music"}},
+		"contents": {"twoColumnBrowseResultsRenderer": {"tabs": [{"tabRenderer": {"content": {"sectionListRenderer": {"contents": [{"itemSectionRenderer": {"contents": [
+			{"lockupViewModel": {"contentId": "aaaaaaaaaaa", "contentType": "LOCKUP_CONTENT_TYPE_VIDEO", "metadata": {"lockupMetadataViewModel": {
+				"title": {"content": "Song A"},
+				"metadata": {"contentMetadataViewModel": {"metadataRows": [
+					{"metadataParts": [{"text": {"content": "Artist A", "commandRuns": [{"onTap": {"innertubeCommand": {"browseEndpoint": {"browseId": "` + artist + `"}}}}]}}]},
+					{"metadataParts": [{"text": {"content": "1M views"}}, {"text": {"content": "3 years ago"}}]}
+				]}}
+			}}}}
+		]}}]}}}}]}}
+	}`
+	for _, tc := range []struct {
+		name, url, enriched string
+	}{
+		{"playlist", enrichPlaylistURL, uploader},
+		{"channel feed", "https://www.youtube.com/channel/" + artist, artist},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := enrichClient(t, &enrichWorld{browse: browse})
+			for _, enrich := range []bool{false, true} {
+				pl, err := c.Enumerate(context.Background(), tc.url, EnumerateOptions{Enrich: enrich})
+				if err != nil {
+					t.Fatal(err)
+				}
+				author, channel := "Artist A", artist
+				if enrich {
+					author, channel = "Enriched Author", tc.enriched
+				}
+				if e := pl.Entries[0]; e.Author != author || e.ChannelID != channel {
+					t.Errorf("Enrich %v: channel = %q (%s), want %q (%s)", enrich, e.Author, e.ChannelID, author, channel)
+				}
+			}
+		})
+	}
+}

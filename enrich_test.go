@@ -65,7 +65,7 @@ func TestEnrichEntriesCancellation(t *testing.T) {
 	cancel()
 
 	pl := &Playlist{Entries: []PlaylistEntry{{VideoID: "testVideo01"}, {VideoID: "testVideo02"}}}
-	if err := c.enrichEntries(ctx, pl, EnumerateOptions{Enrich: true}); !errors.Is(err, context.Canceled) {
+	if err := c.enrichEntries(ctx, pl, EnumerateOptions{Enrich: true}, false); !errors.Is(err, context.Canceled) {
 		t.Errorf("enrichEntries(canceled) = %v, want context.Canceled", err)
 	}
 	if len(pl.Errors) != 0 {
@@ -98,7 +98,7 @@ func TestEnrichEntriesProgressReachesTotal(t *testing.T) {
 		lastTotal = tot
 	}
 	// Item failures are expected (invalid IDs); only progress accounting matters.
-	_ = c.enrichEntries(context.Background(), pl, EnumerateOptions{Enrich: true, OnEnrichProgress: onProgress})
+	_ = c.enrichEntries(context.Background(), pl, EnumerateOptions{Enrich: true, OnEnrichProgress: onProgress}, false)
 
 	if calls != total {
 		t.Errorf("onProgress called %d times, want %d (once per entry)", calls, total)
@@ -130,7 +130,7 @@ func TestEnrichEntriesBoundedProgress(t *testing.T) {
 		calls++
 		last = [2]int{done, tot}
 	}
-	_ = c.enrichEntries(context.Background(), pl, EnumerateOptions{Enrich: true, MaxEnrich: 2, OnEnrichProgress: onProgress})
+	_ = c.enrichEntries(context.Background(), pl, EnumerateOptions{Enrich: true, MaxEnrich: 2, OnEnrichProgress: onProgress}, false)
 
 	if calls != 2 || last != [2]int{2, 2} {
 		t.Errorf("progress: %d calls ending at %v, want 2 ending at (2, 2)", calls, last)
@@ -153,45 +153,43 @@ func TestEnrichEntriesBoundedProgress(t *testing.T) {
 }
 
 // TestRefreshEntryOverlaysListing pins the refresh as an overlay: a fetched field
-// replaces the listing's, a field the fetch left empty keeps the listing's, the
-// channel ID is filled only when the listing had none, and Video holds the fetch
-// verbatim so a caller can tell the two apart.
+// replaces the listing's, a field the fetch left empty keeps the listing's, a
+// channel feed keeps its channel ID, and Video holds the fetch verbatim so a
+// caller can tell the two apart.
 func TestRefreshEntryOverlaysListing(t *testing.T) {
-	listed := PlaylistEntry{VideoID: "dummyVideo0", Title: "Listed", Author: "Listed Author", ChannelID: "UClisted", Duration: 240 * time.Second, Index: 4}
-	unstamped := listed
-	unstamped.ChannelID = ""
+	listed := PlaylistEntry{VideoID: "dummyVideo0", Title: "Listed", Author: "Listed Author", ChannelID: "UClisted", Duration: 240 * time.Second, Index: 4,
+		PublishDate: time.Date(2026, 4, 24, 15, 30, 0, 0, time.UTC), PublishPrecision: PrecisionMonth}
+	bare := PlaylistEntry{VideoID: "dummyVideo0", Title: "Listed", Index: 4}
+	fetched := youtube.Video{Title: "Fetched", Author: "Fetched Author", ChannelID: "UCfetched", Duration: 212 * time.Second,
+		PublishDate: time.Date(2026, 4, 2, 9, 0, 12, 0, time.FixedZone("", -7*60*60))}
+	replaced := PlaylistEntry{VideoID: "dummyVideo0", Title: "Fetched", Author: "Fetched Author", ChannelID: "UCfetched", Duration: 212 * time.Second, Index: 4,
+		PublishDate: fetched.PublishDate, PublishPrecision: PrecisionSecond}
+	stamped := replaced
+	stamped.ChannelID = "UClisted"
+	streamed := listed
+	streamed.LiveStatus = LiveWasLive
 
 	cases := map[string]struct {
-		listed  PlaylistEntry
-		fetched youtube.Video
-		want    PlaylistEntry
+		listed      PlaylistEntry
+		fetched     youtube.Video
+		channelFeed bool
+		want        PlaylistEntry
 	}{
-		"fetched values replace the listing's": {
-			listed:  listed,
-			fetched: youtube.Video{Title: "Fetched", Author: "Fetched Author", ChannelID: "UCfetched", Duration: 212 * time.Second},
-			want:    PlaylistEntry{VideoID: "dummyVideo0", Title: "Fetched", Author: "Fetched Author", ChannelID: "UClisted", Duration: 212 * time.Second, Index: 4},
-		},
-		"empty fetched fields keep the listing's": {
-			listed:  listed,
-			fetched: youtube.Video{LiveStatus: youtube.LiveWasLive},
-			want:    listed,
-		},
-		"a missing channel ID is filled": {
-			listed:  unstamped,
-			fetched: youtube.Video{ChannelID: "UCfetched"},
-			want:    PlaylistEntry{VideoID: "dummyVideo0", Title: "Listed", Author: "Listed Author", ChannelID: "UCfetched", Duration: 240 * time.Second, Index: 4},
-		},
+		"fetched values replace the listing's":    {listed: listed, fetched: fetched, want: replaced},
+		"fetched values fill what it left out":    {listed: bare, fetched: fetched, want: replaced},
+		"empty fetched fields keep the listing's": {listed: listed, fetched: youtube.Video{LiveStatus: LiveWasLive}, want: streamed},
+		"a channel feed keeps its channel ID":     {listed: listed, fetched: fetched, channelFeed: true, want: stamped},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			e, v := tc.listed, tc.fetched
-			refreshEntry(&e, &v)
+			refreshEntry(&e, &v, tc.channelFeed)
 			if e.Video != &v {
 				t.Fatalf("Video = %+v, want the fetched Video attached as is", e.Video)
 			}
-			got := [4]any{e.Title, e.Author, e.ChannelID, e.Duration}
-			if want := [4]any{tc.want.Title, tc.want.Author, tc.want.ChannelID, tc.want.Duration}; got != want {
-				t.Errorf("title/author/channel/duration = %v, want %v", got, want)
+			e.Video = nil // compared above
+			if e != tc.want {
+				t.Errorf("entry = %+v, want %+v", e, tc.want)
 			}
 		})
 	}

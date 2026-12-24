@@ -53,12 +53,33 @@ func TestRungAt(t *testing.T) {
 		{"sd2", hq720, "hq720_2"},
 		{"hq720_2", sd, "sd2"},
 		{"2", hq720, "hq720_2"},
+		{"sddefault", MQDefault, "mqdefault"},
+		{"hq720", MQDefault, "mqdefault"},
+		{"hq2", MQDefault, "mq2"},
 	}
 	for _, tc := range cases {
 		r := Rung{ID: "dummyVideo0", Name: tc.from, Version: "6ae4fb55"}
 		got := r.At(tc.size)
 		if got != (Rung{ID: "dummyVideo0", Name: tc.want, Version: "6ae4fb55"}) {
 			t.Errorf("%q.At(%v) = %+v, want %q with the same video and version", tc.from, tc.size, got, tc.want)
+		}
+	}
+}
+
+// The two canvases i.ytimg.com keeps: a widescreen picture fills the 16:9 one
+// and has bars on the 4:3 one.
+func TestRungWide(t *testing.T) {
+	cases := map[string]bool{
+		"maxresdefault": true, "maxres2": true,
+		"hq720": true, "hq720_2": true,
+		"mqdefault": true, "mq2": true,
+		"sddefault": false, "sd2": false,
+		"hqdefault": false, "hq2": false,
+		"default": false, "2": false,
+	}
+	for name, want := range cases {
+		if got := (Rung{ID: "dummyVideo0", Name: name}).Wide(); got != want {
+			t.Errorf("%q.Wide() = %v, want %v", name, got, want)
 		}
 	}
 }

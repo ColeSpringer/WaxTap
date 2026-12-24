@@ -17,15 +17,16 @@ var (
 	// Availability failures.
 	ErrVideoUnavailable = waxerr.ErrVideoUnavailable
 	ErrVideoRestricted  = waxerr.ErrVideoRestricted
-	ErrLoginRequired    = waxerr.ErrLoginRequired
+	// ErrLoginRequired indicates a video that wants a sign-in or an interactive
+	// confirmation, or a bot check, which can pass later.
+	ErrLoginRequired = waxerr.ErrLoginRequired
 	// ErrLiveContent indicates a stream that is currently live; ErrLiveNotStarted
 	// indicates an upcoming/premiere or offline stream that may become available.
 	ErrLiveContent    = waxerr.ErrLiveContent
 	ErrLiveNotStarted = waxerr.ErrLiveNotStarted
 	// ErrAgeRestricted, ErrMembersOnly, and ErrGeoBlocked are specific availability
-	// verdicts. The token-free native clients leading the default chain have
-	// bypassed age-gating in testing, so ErrAgeRestricted is near-unreachable
-	// unless a stricter client is forced.
+	// verdicts. YouTube age-gates a video on every client, so forcing another one
+	// does not help.
 	ErrAgeRestricted  = waxerr.ErrAgeRestricted
 	ErrMembersOnly    = waxerr.ErrMembersOnly
 	ErrGeoBlocked     = waxerr.ErrGeoBlocked

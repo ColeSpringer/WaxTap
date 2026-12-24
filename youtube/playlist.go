@@ -9,15 +9,72 @@ import (
 	"github.com/colespringer/waxtap/v3/waxerr"
 )
 
+// DatePrecision is the unit a date is known to, coarse to fine, so that
+// p >= PrecisionDay asks for a day or better.
+type DatePrecision uint8
+
+const (
+	// PrecisionUnknown means there is no date.
+	PrecisionUnknown DatePrecision = iota
+	PrecisionYear
+	PrecisionMonth
+	PrecisionWeek
+	PrecisionDay
+	PrecisionHour
+	PrecisionMinute
+	PrecisionSecond
+)
+
+func (p DatePrecision) String() string {
+	switch p {
+	case PrecisionYear:
+		return "year"
+	case PrecisionMonth:
+		return "month"
+	case PrecisionWeek:
+		return "week"
+	case PrecisionDay:
+		return "day"
+	case PrecisionHour:
+		return "hour"
+	case PrecisionMinute:
+		return "minute"
+	case PrecisionSecond:
+		return "second"
+	default:
+		return "unknown"
+	}
+}
+
 // PlaylistEntry is a lightweight playlist item. Enumeration does not download
 // media, and full per-video metadata enrichment is opt-in.
 type PlaylistEntry struct {
-	VideoID   string        // YouTube video ID
-	Title     string        // entry title
-	Author    string        // channel or uploader name
-	ChannelID string        // uploader's channel ID (UC), or "" when neither enumeration nor Enrich resolved it
+	VideoID string // YouTube video ID
+	Title   string // entry title
+	// Author and ChannelID name the entry's channel, each "" when the listing
+	// did not. A listing credits a music video to the artist's own channel,
+	// where Video names the channel that uploaded it ("ArtistVEVO", "Artist -
+	// Topic"), and a collaboration to its uploader. Enumerating a channel by its
+	// link, handle, or ID puts that channel's ID on every entry, whoever Author
+	// names; its uploads playlist by a list ID does not.
+	Author    string        // channel name
+	ChannelID string        // channel ID (UC)
 	Duration  time.Duration // video duration, or 0 when unknown
 	Index     int           // 0-based position within the playlist
+
+	// PublishDate is when the video was published, as closely as
+	// PublishPrecision says, or zero when the listing did not say, as for a live
+	// or upcoming entry, or any under a Locale.HL other than English.
+	//
+	// A listing states an age, "8 months ago", which YouTube rounds down in
+	// calendar units (a finished stream's counts from its end). PublishDate is
+	// that long before the page was read, so the video was published then or up
+	// to one unit earlier. It is in UTC, where Video.PublishDate is in
+	// YouTube's own zone, so the two can fall on different days.
+	PublishDate time.Time
+	// PublishPrecision is the unit PublishDate is known to: that of the
+	// listing's age, or PrecisionSecond for a date Enrich fetched.
+	PublishPrecision DatePrecision
 
 	// LiveStatus is what the listing said about the entry's broadcast state:
 	// LiveNow or LiveUpcoming from the thumbnail badge or overlay, else
@@ -34,9 +91,9 @@ type PlaylistEntry struct {
 	// description, thumbnails, formats, and with a watch-page pass the publish
 	// date and chapters. Enumeration never sets it; the waxtap facade's Enrich
 	// fills it for each entry it refreshes and overlays the entry from it by one
-	// rule: a fetched Title, Author, or Duration replaces the listing's, one the
-	// fetch left empty keeps the listing's, and ChannelID is filled only when
-	// the listing had none, so a channel-feed stamp is never replaced. Video
+	// rule: a fetched Title, Author, ChannelID, Duration, or PublishDate
+	// replaces the listing's, and one the fetch left empty keeps the listing's.
+	// Only the ID an enumerated channel put on its entries stands. Video
 	// itself is what came back, unchanged, so where the two differ the entry
 	// holds the listing's value and Video the fetch's. Nil means the entry was
 	// not enriched, whether because enrichment was off, capped short of it,

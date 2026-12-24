@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -132,6 +133,8 @@ func (h pageHeader) meta() playlistMeta {
 			}
 		}
 	}
+	// A channel's name can end in a space here, which the player leaves off.
+	meta.title, meta.author = strings.TrimSpace(meta.title), strings.TrimSpace(meta.author)
 	// The sidebar's first stat is the count wherever measured, its digits a run
 	// of their own. The views stat beside it is served as one localized
 	// string, as are the page header's parts ("14 videos"), and parseCount
@@ -302,17 +305,20 @@ func (it playlistItem) itemVideoID() string {
 	return ""
 }
 
-func (it playlistItem) toEntry(index int) (PlaylistEntry, error) {
+// toEntry builds the entry at playlist position index. now is when the page was
+// read, which the age an item states counts back from.
+func (it playlistItem) toEntry(index int, now time.Time) (PlaylistEntry, error) {
 	if r := it.PlaylistVideoRenderer; r != nil && r.VideoID != "" {
-		return PlaylistEntry{
+		e := PlaylistEntry{
 			VideoID:    r.VideoID,
 			Title:      r.Title.String(),
-			Author:     r.ShortByline.String(),
-			ChannelID:  r.ShortByline.channelID(),
 			Duration:   time.Duration(max(0, atoi(r.LengthSeconds))) * time.Second,
 			Index:      index,
 			LiveStatus: r.liveStatus(),
-		}, nil
+		}
+		e.Author, e.ChannelID = r.ShortByline.channel()
+		e.PublishDate, e.PublishPrecision = publishDate(r.VideoInfo.texts(), now)
+		return e, nil
 	}
 	if l := it.LockupViewModel; l != nil && l.ContentID != "" {
 		// Only video lockups become entries: playlist, mix, and podcast lockups
@@ -324,28 +330,33 @@ func (it playlistItem) toEntry(index int) (PlaylistEntry, error) {
 		if title == "" {
 			return PlaylistEntry{}, fmt.Errorf("playlist item %d (lockup %s) has no title", index, l.ContentID)
 		}
-		// Author and duration are best-effort: the lockup metadata rows carry
-		// the channel, and the thumbnail badge carries a clock string. Missing
-		// values are left zero for the opt-in Enrich pass to fill.
-		return PlaylistEntry{
+		// The rest is best-effort: the lockup metadata rows carry the channel and
+		// the age, and the thumbnail badge carries a clock string. Missing values
+		// are left zero for the opt-in Enrich pass to fill.
+		e := PlaylistEntry{
 			VideoID:    l.ContentID,
 			Title:      title,
-			Author:     l.author(),
 			Duration:   l.duration(),
 			Index:      index,
 			LiveStatus: l.liveStatus(),
-		}, nil
+		}
+		e.Author, e.ChannelID = l.channel()
+		_, info := l.rows()
+		e.PublishDate, e.PublishPrecision = publishDate(info, now)
+		return e, nil
 	}
 	return PlaylistEntry{}, fmt.Errorf("playlist item %d has no video", index)
 }
 
-// playlistVideoRenderer is the legacy playlist item. lengthSeconds names a
-// length; a live or upcoming item has none, and says so through its thumbnail
-// overlay style, its badge, or its scheduled start.
+// playlistVideoRenderer is the legacy playlist item, which YouTube still serves
+// for some playlists. lengthSeconds names a length; a live or upcoming item has
+// none, and says so through its thumbnail overlay style, its badge, or its
+// scheduled start.
 type playlistVideoRenderer struct {
 	VideoID           string     `json:"videoId"`
 	Title             textRuns   `json:"title"`
 	ShortByline       bylineText `json:"shortBylineText"`
+	VideoInfo         textRuns   `json:"videoInfo"` // "1.1M views", " • ", "2 years ago"
 	LengthSeconds     string     `json:"lengthSeconds"`
 	ThumbnailOverlays []struct {
 		TimeStatus *struct {
@@ -397,13 +408,21 @@ type lockupViewModel struct {
 			Title struct {
 				Content string `json:"content"`
 			} `json:"title"`
+			// Image is the channel's avatar, or a collaboration's stack of them.
+			Image struct {
+				DecoratedAvatarViewModel struct {
+					A11yLabel       string     `json:"a11yLabel"` // "Go to channel NAME", worded in HL
+					RendererContext tapContext `json:"rendererContext"`
+				} `json:"decoratedAvatarViewModel"`
+				AvatarStackViewModel struct {
+					RendererContext tapContext `json:"rendererContext"`
+				} `json:"avatarStackViewModel"`
+			} `json:"image"`
 			Metadata struct {
 				ContentMetadataViewModel struct {
 					MetadataRows []struct {
 						MetadataParts []struct {
-							Text struct {
-								Content string `json:"content"`
-							} `json:"text"`
+							Text linkedText `json:"text"`
 						} `json:"metadataParts"`
 					} `json:"metadataRows"`
 				} `json:"contentMetadataViewModel"`
@@ -411,17 +430,112 @@ type lockupViewModel struct {
 		} `json:"lockupMetadataViewModel"`
 	} `json:"metadata"`
 	ContentImage struct {
-		ThumbnailViewModel struct {
-			Overlays []struct {
-				ThumbnailOverlayBadgeViewModel struct {
-					ThumbnailBadges []thumbnailBadge `json:"thumbnailBadges"`
-				} `json:"thumbnailOverlayBadgeViewModel"`
-				ThumbnailBottomOverlayViewModel struct {
-					Badges []thumbnailBadge `json:"badges"`
-				} `json:"thumbnailBottomOverlayViewModel"`
-			} `json:"overlays"`
-		} `json:"thumbnailViewModel"`
+		lockupThumbnail
+		// CollectionThumbnailViewModel holds a station's picture.
+		CollectionThumbnailViewModel struct {
+			PrimaryThumbnail lockupThumbnail `json:"primaryThumbnail"`
+		} `json:"collectionThumbnailViewModel"`
 	} `json:"contentImage"`
+}
+
+// lockupThumbnail is a lockup's picture with the badges over it.
+type lockupThumbnail struct {
+	ThumbnailViewModel struct {
+		Overlays []struct {
+			ThumbnailOverlayBadgeViewModel struct {
+				ThumbnailBadges []thumbnailBadge `json:"thumbnailBadges"`
+			} `json:"thumbnailOverlayBadgeViewModel"`
+			ThumbnailBottomOverlayViewModel struct {
+				Badges []thumbnailBadge `json:"badges"`
+			} `json:"thumbnailBottomOverlayViewModel"`
+		} `json:"overlays"`
+	} `json:"thumbnailViewModel"`
+}
+
+// linkedText is the view-model form of bylineText: a string whose runs carry
+// the channel's browse navigation.
+type linkedText struct {
+	Content     string `json:"content"`
+	CommandRuns []struct {
+		OnTap tapAction `json:"onTap"`
+	} `json:"commandRuns"`
+}
+
+// channelID returns the first channel the text links, or "" when it links none.
+func (t linkedText) channelID() string {
+	for _, r := range t.CommandRuns {
+		if id := r.OnTap.InnertubeCommand.channelID(); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+// tapContext is how an avatar or a dialog's list item carries its tapAction.
+type tapContext struct {
+	CommandContext struct {
+		OnTap tapAction `json:"onTap"`
+	} `json:"commandContext"`
+}
+
+// tapAction is where tapping a view model leads.
+type tapAction struct {
+	InnertubeCommand channelEndpoint `json:"innertubeCommand"`
+}
+
+// channelEndpoint is where a channel's name or avatar leads: to the channel, or
+// for a collaboration to a dialog that lists its channels.
+type channelEndpoint struct {
+	BrowseEndpoint struct {
+		BrowseID string `json:"browseId"`
+	} `json:"browseEndpoint"`
+	// ShowDialogCommand is held undecoded and read on its own (see uploader), so
+	// a shape this reader does not expect costs a collaboration its uploader and
+	// not the page.
+	ShowDialogCommand json.RawMessage `json:"showDialogCommand"`
+}
+
+// channelID returns the channel the endpoint opens, or "" when it opens
+// something else, such as a hashtag or a topic. The full isChannelID check keeps
+// a malformed or truncated UC value out of the entry.
+func (e channelEndpoint) channelID() string {
+	if id := e.BrowseEndpoint.BrowseID; isChannelID(id) {
+		return id
+	}
+	return ""
+}
+
+// uploader returns the name and ID of the first channel the endpoint's dialog
+// lists, a collaboration's uploader, or "" when it opens no such dialog.
+func (e channelEndpoint) uploader() (name, channelID string) {
+	if len(e.ShowDialogCommand) == 0 {
+		return "", ""
+	}
+	var dialog struct {
+		PanelLoadingStrategy struct {
+			InlineContent struct {
+				DialogViewModel struct {
+					CustomContent struct {
+						ListViewModel struct {
+							ListItems []struct {
+								ListItemViewModel struct {
+									Title           linkedText `json:"title"`
+									RendererContext tapContext `json:"rendererContext"`
+								} `json:"listItemViewModel"`
+							} `json:"listItems"`
+						} `json:"listViewModel"`
+					} `json:"customContent"`
+				} `json:"dialogViewModel"`
+			} `json:"inlineContent"`
+		} `json:"panelLoadingStrategy"`
+	}
+	_ = json.Unmarshal(e.ShowDialogCommand, &dialog)
+	channels := dialog.PanelLoadingStrategy.InlineContent.DialogViewModel.CustomContent.ListViewModel.ListItems
+	if len(channels) == 0 {
+		return "", ""
+	}
+	first := channels[0].ListItemViewModel
+	return strings.TrimSpace(first.Title.Content), first.RendererContext.CommandContext.OnTap.InnertubeCommand.channelID()
 }
 
 // thumbnailBadge is one badge of a thumbnail overlay; the duration badge's
@@ -438,9 +552,14 @@ type thumbnailBadge struct {
 }
 
 // isVideo reports whether the lockup is a video, not a playlist/mix/podcast that
-// shares this view model. An absent contentType is accepted so older pages parse.
+// shares this view model. A station is a channel's round-the-clock live stream
+// under an ordinary video ID, and a TV episode has no contentType.
 func (l *lockupViewModel) isVideo() bool {
-	return l.ContentType == "" || l.ContentType == "LOCKUP_CONTENT_TYPE_VIDEO"
+	switch l.ContentType {
+	case "", "LOCKUP_CONTENT_TYPE_VIDEO", "LOCKUP_CONTENT_TYPE_STATION":
+		return true
+	}
+	return false
 }
 
 // videoID returns the lockup's video ID, or "" when it is not a video lockup.
@@ -451,28 +570,65 @@ func (l *lockupViewModel) videoID() string {
 	return ""
 }
 
-// author returns the first metadata-row text, which for playlist videos is the
-// channel name. Best-effort: an absent row yields "".
-func (l *lockupViewModel) author() string {
+// rows returns the text under the title: the channel's row, and what the others
+// say, the views and the age on an ordinary entry. YouTube leaves the channel's
+// row off some entries, so a lone row is the channel's only when it links one.
+// A row of badges has no text and does not count.
+func (l *lockupViewModel) rows() (channel linkedText, info []string) {
+	var rows [][]linkedText
 	for _, row := range l.Metadata.LockupMetadataViewModel.Metadata.ContentMetadataViewModel.MetadataRows {
+		var texts []linkedText
 		for _, part := range row.MetadataParts {
 			if part.Text.Content != "" {
-				return part.Text.Content
+				texts = append(texts, part.Text)
 			}
 		}
+		if len(texts) > 0 {
+			rows = append(rows, texts)
+		}
 	}
-	return ""
+	if len(rows) > 1 || len(rows) == 1 && rows[0][0].channelID() != "" {
+		channel, rows = rows[0][0], rows[1:]
+	}
+	for _, row := range rows {
+		for _, text := range row {
+			info = append(info, text.Content)
+		}
+	}
+	return channel, info
+}
+
+// channel returns the name and ID of the channel the lockup credits: its row's,
+// or where YouTube left the row off, its avatar's. A collaboration's row joins
+// its channels' names in the request's locale ("A and B") with no link, so its
+// uploader is read from the avatars' dialog. Names are trimmed, as the player
+// states them. Best-effort: what the lockup lacks is "", and so is a name only
+// the avatar has under an HL other than English.
+func (l *lockupViewModel) channel() (name, channelID string) {
+	image := l.Metadata.LockupMetadataViewModel.Image
+	if name, id := image.AvatarStackViewModel.RendererContext.CommandContext.OnTap.InnertubeCommand.uploader(); name != "" {
+		return name, id
+	}
+	avatar := image.DecoratedAvatarViewModel
+	row, _ := l.rows()
+	name = row.Content
+	if label, ok := strings.CutPrefix(avatar.A11yLabel, "Go to channel "); ok && name == "" {
+		name = label
+	}
+	return strings.TrimSpace(name), cmp.Or(row.channelID(), avatar.RendererContext.CommandContext.OnTap.InnertubeCommand.channelID())
 }
 
 // eachBadge visits every thumbnail badge in either overlay form, the walk
 // duration and liveStatus share.
 func (l *lockupViewModel) eachBadge(visit func(thumbnailBadge)) {
-	for _, ov := range l.ContentImage.ThumbnailViewModel.Overlays {
-		for _, b := range ov.ThumbnailOverlayBadgeViewModel.ThumbnailBadges {
-			visit(b)
-		}
-		for _, b := range ov.ThumbnailBottomOverlayViewModel.Badges {
-			visit(b)
+	for _, picture := range []lockupThumbnail{l.ContentImage.lockupThumbnail, l.ContentImage.CollectionThumbnailViewModel.PrimaryThumbnail} {
+		for _, ov := range picture.ThumbnailViewModel.Overlays {
+			for _, b := range ov.ThumbnailOverlayBadgeViewModel.ThumbnailBadges {
+				visit(b)
+			}
+			for _, b := range ov.ThumbnailBottomOverlayViewModel.Badges {
+				visit(b)
+			}
 		}
 	}
 }
@@ -507,6 +663,62 @@ func (l *lockupViewModel) liveStatus() LiveStatus {
 		}
 	})
 	return liveStatusFrom(upcoming, live, false)
+}
+
+// publishDate returns the date the first age among an item's texts gives, and
+// the unit it is known to. A live or scheduled item states no age.
+func publishDate(texts []string, now time.Time) (time.Time, DatePrecision) {
+	for _, text := range texts {
+		if t, p := relativeAge(text, now); p != PrecisionUnknown {
+			return t, p
+		}
+	}
+	return time.Time{}, PrecisionUnknown
+}
+
+// relativeAge reads an age as a listing words it in English, "8 months ago" or
+// "Streamed 2 weeks ago", and returns the time that long before now, in UTC,
+// with the unit the age is in. YouTube rounds an age down in calendar units, so
+// the video is that old or up to one unit older. Any other text is no date.
+func relativeAge(text string, now time.Time) (time.Time, DatePrecision) {
+	words := strings.Fields(text)
+	if len(words) < 3 {
+		return time.Time{}, PrecisionUnknown
+	}
+	words = words[len(words)-3:]
+	n, err := strconv.Atoi(words[0])
+	if err != nil || words[2] != "ago" {
+		return time.Time{}, PrecisionUnknown
+	}
+	now = now.UTC().Truncate(time.Second)
+	switch strings.TrimSuffix(words[1], "s") {
+	case "second":
+		return now.Add(-time.Duration(n) * time.Second), PrecisionSecond
+	case "minute":
+		return now.Add(-time.Duration(n) * time.Minute), PrecisionMinute
+	case "hour":
+		return now.Add(-time.Duration(n) * time.Hour), PrecisionHour
+	case "day":
+		return now.AddDate(0, 0, -n), PrecisionDay
+	case "week":
+		return now.AddDate(0, 0, -7*n), PrecisionWeek
+	case "month":
+		return monthsBefore(now, n), PrecisionMonth
+	case "year":
+		return monthsBefore(now, 12*n), PrecisionYear
+	}
+	return time.Time{}, PrecisionUnknown
+}
+
+// monthsBefore returns t less n calendar months, on the month's last day when it
+// is too short for t's: March 31 less one month is February 28, where AddDate
+// runs over into March 3.
+func monthsBefore(t time.Time, n int) time.Time {
+	back := t.AddDate(0, -n, 0)
+	if back.Day() != t.Day() {
+		back = back.AddDate(0, 0, -back.Day())
+	}
+	return back
 }
 
 // parseBadgeDuration parses a thumbnail badge clock string ("3:05" or
@@ -594,43 +806,40 @@ type textRuns struct {
 	} `json:"runs"`
 }
 
+// texts returns the runs' text one by one, for a node whose runs are separate
+// facts, as videoInfo's are.
+func (t textRuns) texts() []string {
+	out := make([]string, len(t.Runs))
+	for i, r := range t.Runs {
+		out[i] = r.Text
+	}
+	return out
+}
+
 // bylineText is a channel byline: a text node whose runs also carry the channel's
-// browse navigation, so the uploader's UC channel ID can be read at enumerate
-// time without a per-video Enrich.
+// browse navigation, so its UC channel ID can be read at enumerate time without a
+// per-video Enrich.
 type bylineText struct {
 	SimpleText string `json:"simpleText"`
 	Runs       []struct {
-		Text               string `json:"text"`
-		NavigationEndpoint struct {
-			BrowseEndpoint struct {
-				BrowseID string `json:"browseId"`
-			} `json:"browseEndpoint"`
-		} `json:"navigationEndpoint"`
+		Text               string          `json:"text"`
+		NavigationEndpoint channelEndpoint `json:"navigationEndpoint"`
 	} `json:"runs"`
 }
 
-func (b bylineText) String() string {
-	if b.SimpleText != "" {
-		return b.SimpleText
-	}
-	var s strings.Builder
+// channel returns the name and ID of the channel the byline credits, each ""
+// when it states none. A collaboration's byline joins its channels' names and
+// opens their dialog instead of a channel, so its uploader is read from there.
+func (b bylineText) channel() (name, channelID string) {
+	name = b.SimpleText
 	for _, r := range b.Runs {
-		s.WriteString(r.Text)
-	}
-	return s.String()
-}
-
-// channelID returns the first run's browse target that is a channel ID. A byline
-// run links to the uploader's channel (a canonical UC browseId); other links (a
-// hashtag, a topic) do not, so they are ignored. The full isChannelID check keeps
-// a malformed or truncated UC value out of the entry.
-func (b bylineText) channelID() string {
-	for _, r := range b.Runs {
-		if id := r.NavigationEndpoint.BrowseEndpoint.BrowseID; isChannelID(id) {
-			return id
+		if first, id := r.NavigationEndpoint.uploader(); first != "" {
+			return first, id
 		}
+		name += r.Text
+		channelID = cmp.Or(channelID, r.NavigationEndpoint.channelID())
 	}
-	return ""
+	return strings.TrimSpace(name), channelID
 }
 
 func (t textRuns) String() string {
@@ -667,7 +876,17 @@ func parseBrowseInitial(body []byte) (playlistMeta, []playlistItem, string, erro
 	if token == "" {
 		token = list.legacyToken()
 	}
+	meta.author = bareOwner(meta.author, entries)
 	return meta, entries, token, nil
+}
+
+// bareOwner takes the "by" off the owner a page of playlistVideoRenderer items
+// states as "by NAME". The wording follows HL, and any but English stays.
+func bareOwner(author string, items []playlistItem) string {
+	if slices.ContainsFunc(items, func(it playlistItem) bool { return it.PlaylistVideoRenderer != nil }) {
+		return strings.TrimPrefix(author, "by ")
+	}
+	return author
 }
 
 // zeroItemsError classifies an alert-free page with no parsed items. An empty
@@ -728,7 +947,9 @@ func parseBrowseContinuation(body []byte) (playlistMeta, []playlistItem, string,
 			return playlistMeta{}, nil, "", fmt.Errorf("no recognized continuation contents: %w", waxerr.ErrPlaylistParse)
 		}
 	}
-	return h.meta(), entries, token, nil
+	meta := h.meta()
+	meta.author = bareOwner(meta.author, entries)
+	return meta, entries, token, nil
 }
 
 // firstItemSection returns the contents of the first item section, the level

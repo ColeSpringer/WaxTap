@@ -157,6 +157,12 @@ func TestSidecarResponseErrorVerdict(t *testing.T) {
 	if !errors.Is(sre, ErrVideoRestricted) {
 		t.Errorf("private LOGIN_REQUIRED must unwrap to ErrVideoRestricted: %v", sre)
 	}
+	// WaxSeal relays the browser's phrase for an age gate inside its own.
+	gated := &SidecarResponseError{StatusCode: 422, Code: SidecarCodeVideoUnavailable, Details: "LOGIN_REQUIRED",
+		Reason: `video unplayable: Sign in to confirm your age (player onError 150) (playabilityStatus "LOGIN_REQUIRED")`}
+	if !errors.Is(gated, ErrAgeRestricted) || errors.Is(gated, ErrLoginRequired) {
+		t.Errorf("an age-gated LOGIN_REQUIRED must unwrap to ErrAgeRestricted: %v", gated.Unwrap())
+	}
 	if !strings.Contains(sre.Error(), "HTTP 422 (video-unavailable)") {
 		t.Errorf("Error() = %q, want the code beside the status", sre.Error())
 	}

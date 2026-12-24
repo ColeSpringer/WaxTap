@@ -13,7 +13,8 @@
                   "metadata": {
                     "contentMetadataViewModel": {
                       "metadataRows": [
-                        { "metadataParts": [{ "text": { "content": "Artist C" } }] }
+                        { "metadataParts": [{ "text": { "content": "Artist C" } }] },
+                        { "metadataParts": [{ "text": { "content": "12K views" } }, { "text": { "content": "3 weeks ago" } }] }
                       ]
                     }
                   }

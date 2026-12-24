@@ -200,7 +200,7 @@ func TestExtractExcluding_WatchPageIsIndependentAttempt(t *testing.T) {
 		case strings.HasSuffix(r.URL.Path, "/base.js"):
 			return fixtureResp(http.StatusOK, []byte(stsBaseJS)), nil
 		case strings.HasSuffix(r.URL.Path, "/v1/player"):
-			return fixtureResp(http.StatusOK, login), nil // the single profile is login-gated
+			return fixtureResp(http.StatusOK, login), nil // the single profile is login-walled
 		}
 		return fixtureResp(http.StatusNotFound, nil), nil
 	})
@@ -482,7 +482,7 @@ func TestExtract_FallsBackAcrossClients(t *testing.T) {
 		}
 		name := r.Header.Get("X-Youtube-Client-Name")
 		names = append(names, name)
-		if name == "101" || name == "28" { // VISIONOS and ANDROID_VR age-gated; IOS delivers
+		if name == "101" || name == "28" { // VISIONOS and ANDROID_VR login-walled; IOS delivers
 			return fixtureResp(http.StatusOK, login), nil
 		}
 		return fixtureResp(http.StatusOK, ok), nil
@@ -639,6 +639,37 @@ func TestExtract_SubstitutionLogsAtDebug(t *testing.T) {
 	}
 }
 
+// Every client and the watch page answer an age gate as LOGIN_REQUIRED, IOS in
+// words of its own. The chain ends in the age verdict, not the login one.
+func TestExtract_AgeGateOnEveryClient(t *testing.T) {
+	gate := readFixture(t, "player_age_gate.json")
+	ios := readFixture(t, "player_age_gate_ios.json")
+	var names []string
+	c := newTestClient(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case r.URL.Path == "/watch":
+			names = append(names, "watch")
+			return fixtureResp(http.StatusOK, []byte("<script>var ytInitialPlayerResponse = "+string(gate)+";</script>")), nil
+		case strings.HasSuffix(r.URL.Path, "/v1/player"):
+			name := r.Header.Get("X-Youtube-Client-Name")
+			names = append(names, name)
+			if name == "5" {
+				return fixtureResp(http.StatusOK, ios), nil
+			}
+			return fixtureResp(http.StatusOK, gate), nil
+		}
+		return fixtureResp(http.StatusNotFound, nil), nil
+	}))
+
+	_, err := c.Extract(context.Background(), "testVideo01")
+	if !errors.Is(err, waxerr.ErrAgeRestricted) || errors.Is(err, waxerr.ErrLoginRequired) {
+		t.Fatalf("err = %v, want ErrAgeRestricted and not ErrLoginRequired", err)
+	}
+	if want := []string{"101", "28", "5", "watch"}; !slices.Equal(names, want) {
+		t.Errorf("asked %v, want %v", names, want)
+	}
+}
+
 func TestExtract_WatchPageFallback(t *testing.T) {
 	login := readFixture(t, "player_login_required.json")
 	html := readFixture(t, "watch_page.html")
@@ -653,7 +684,7 @@ func TestExtract_WatchPageFallback(t *testing.T) {
 		case strings.HasSuffix(r.URL.Path, "/base.js"):
 			return fixtureResp(http.StatusOK, []byte(stsBaseJS)), nil
 		case strings.HasSuffix(r.URL.Path, "/v1/player"):
-			return fixtureResp(http.StatusOK, login), nil // every client age-gated
+			return fixtureResp(http.StatusOK, login), nil // every client login-walled
 		}
 		t.Errorf("unexpected request: %s", r.URL)
 		return fixtureResp(http.StatusNotFound, nil), nil

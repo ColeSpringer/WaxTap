@@ -60,10 +60,11 @@
 //
 //   - [ErrLiveContent]: the stream is currently live (retry after it ends)
 //   - [ErrLiveNotStarted]: an upcoming premiere or offline stream (retry later)
-//   - [ErrLoginRequired]: sign-in or an interactive confirm gate
-//   - [ErrAgeRestricted]: age-gated (rare, since the default client bypasses age-gating)
+//   - [ErrLoginRequired]: sign-in, an interactive confirm gate, or a bot check
+//     (which can pass later)
+//   - [ErrAgeRestricted]: age-gated, whichever client asks
 //   - [ErrVideoRestricted]: private (maps a consumer's ErrPrivate)
-//   - [ErrMembersOnly]: channel-members only
+//   - [ErrMembersOnly]: for a channel's members only, or YouTube Premium's
 //   - [ErrGeoBlocked]: blocked in the request IP's region
 //   - [ErrVideoUnavailable]: removed or generic-unavailable (maps a consumer's ErrRemoved)
 //   - [ErrNoAudioFormats]: no audio rendition exists

@@ -227,6 +227,15 @@ func listDuration(e waxtap.PlaylistEntry) string {
 	return durationOrDash(e.Duration)
 }
 
+// listDate is an entry's publishDate and publishDatePrecision, both "" when it
+// has no date. The string holds a day at best, so a finer precision is day.
+func listDate(e waxtap.PlaylistEntry) (date, precision string) {
+	if e.PublishDate.IsZero() {
+		return "", ""
+	}
+	return e.PublishDate.Format("2006-01-02"), min(e.PublishPrecision, waxtap.PrecisionDay).String()
+}
+
 // listCount is the --list title line's count: what a --max-items cap cut, or
 // that YouTube counts more than it listed, from the header's VideoCount. A
 // resumed listing is a stretch of the playlist and counts as a cut one.
@@ -252,7 +261,14 @@ func emitPlaylistList(env *appEnv, pl *waxtap.Playlist, maxItems int, resumed bo
 			VideoID         string  `json:"videoId"`
 			Title           string  `json:"title"`
 			Author          string  `json:"author,omitempty"`
+			ChannelID       string  `json:"channelId,omitempty"`
 			DurationSeconds float64 `json:"durationSeconds,omitempty"`
+			// PublishDate is the age the listing states as a UTC day, the video
+			// published then or up to one PublishDatePrecision earlier, unless
+			// the refresh brought the date YouTube states. Both are absent for
+			// an entry with neither, such as a live or upcoming one.
+			PublishDate          string `json:"publishDate,omitempty"`
+			PublishDatePrecision string `json:"publishDatePrecision,omitempty"`
 			// LiveStatus is the listing's own marker ("live" or "upcoming"),
 			// absent for an ordinary video. It is why such an entry carries no
 			// duration and was not enriched.
@@ -260,13 +276,17 @@ func emitPlaylistList(env *appEnv, pl *waxtap.Playlist, maxItems int, resumed bo
 		}
 		entries := make([]entryJSON, len(pl.Entries))
 		for i, e := range pl.Entries {
+			date, precision := listDate(e)
 			entries[i] = entryJSON{
-				Index:           e.Index + 1,
-				VideoID:         e.VideoID,
-				Title:           e.Title,
-				Author:          e.Author,
-				DurationSeconds: e.Duration.Seconds(),
-				LiveStatus:      infoLiveStatus(e.LiveStatus),
+				Index:                e.Index + 1,
+				VideoID:              e.VideoID,
+				Title:                e.Title,
+				Author:               e.Author,
+				ChannelID:            e.ChannelID,
+				DurationSeconds:      e.Duration.Seconds(),
+				PublishDate:          date,
+				PublishDatePrecision: precision,
+				LiveStatus:           infoLiveStatus(e.LiveStatus),
 			}
 		}
 		// Enumeration errors reach the human listing as warning lines and used to

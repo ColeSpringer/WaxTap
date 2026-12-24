@@ -129,9 +129,12 @@ type Options struct {
 // Availability classification of members-only and geo-blocked videos matches
 // those reason strings and is tuned for English, so a non-English HL may report
 // [ErrVideoUnavailable] instead of [ErrMembersOnly] or [ErrGeoBlocked] (both are
-// still skip-class verdicts). GL is a content-region hint; it does not change the
-// request IP or bypass geo restrictions. Titles and descriptions are usually
-// returned as-authored.
+// still skip-class verdicts). A playlist listing is worded in HL too: under one
+// other than English its entries carry no PublishDate, an upcoming one is not
+// marked, and one that YouTube lists without a channel row has its ChannelID but
+// no Author. GL is a content-region hint; it does not change the request IP or
+// bypass geo restrictions. Titles and descriptions are usually returned
+// as-authored.
 type Locale struct {
 	HL string // host language, e.g. "en", "de", "ja"
 	GL string // content region, e.g. "US", "DE", "JP"

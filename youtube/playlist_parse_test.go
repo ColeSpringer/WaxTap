@@ -1,6 +1,7 @@
 package youtube
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,9 @@ import (
 
 	"github.com/colespringer/waxtap/v3/waxerr"
 )
+
+// listedAt is when the parser tests read their page.
+var listedAt = time.Date(2026, 12, 24, 15, 30, 0, 0, time.UTC)
 
 // TestParseBrowseInitial_LockupShape covers the 2025 A/B layout: items served
 // directly in the item section as lockupViewModel, one level shallower than
@@ -32,18 +36,19 @@ func TestParseBrowseInitial_LockupShape(t *testing.T) {
 		t.Fatalf("items = %d, want 2", len(items))
 	}
 
-	e0, err := items[0].toEntry(0)
+	e0, err := items[0].toEntry(0, listedAt)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := PlaylistEntry{VideoID: "dummyVideo0", Title: "Song A", Author: "Artist A", Duration: 3 * time.Minute, Index: 0}
+	want := PlaylistEntry{VideoID: "dummyVideo0", Title: "Song A", Author: "Artist A", Duration: 3 * time.Minute, Index: 0,
+		PublishDate: listedAt.AddDate(-1, 0, 0), PublishPrecision: PrecisionYear}
 	if e0 != want {
 		t.Errorf("entry0 = %+v, want %+v", e0, want)
 	}
 
 	// The second lockup has no metadata rows or badge: author and duration are
 	// best-effort and stay zero rather than failing the entry.
-	e1, err := items[1].toEntry(1)
+	e1, err := items[1].toEntry(1, listedAt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,6 +57,204 @@ func TestParseBrowseInitial_LockupShape(t *testing.T) {
 	}
 	if e1.Author != "" || e1.Duration != time.Hour+2*time.Minute+3*time.Second {
 		t.Errorf("entry1 author/duration = %q/%v", e1.Author, e1.Duration)
+	}
+}
+
+// An uploads feed as YouTube lists it. Every entry links its channel and says
+// how old it is, except a live or scheduled one. A collaboration joins its
+// channels' names with no link, and the dialog behind their avatars lists them
+// apart, the uploader first. A 360° badge is a third row with no parts. A
+// station, a channel's round-the-clock stream, has a content type of its own and
+// an ordinary video ID.
+func TestParseBrowseInitial_UploadsFeed(t *testing.T) {
+	_, items, token, err := parseBrowseInitial(readFixture(t, "playlist_browse_lockup_uploads.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token != "UPLOADS_CONT_1" {
+		t.Errorf("token = %q, want UPLOADS_CONT_1", token)
+	}
+	at := func(m time.Month, d, h int) time.Time { return time.Date(2026, m, d, h, 30, 0, 0, time.UTC) }
+	want := []PlaylistEntry{
+		{VideoID: "dummyVideo0", Title: "Video A", Duration: 100 * time.Second, PublishDate: at(12, 23, 21), PublishPrecision: PrecisionHour},
+		{VideoID: "dummyVideo1", Title: "Stream B", Duration: 4881 * time.Second, PublishDate: at(12, 22, 15), PublishPrecision: PrecisionDay},
+		{VideoID: "dummyVideo2", Title: "Live C", LiveStatus: LiveNow},
+		{VideoID: "dummyVideo3", Title: "Upcoming D", LiveStatus: LiveUpcoming},
+		{VideoID: "dummyVideo4", Title: "Collaboration E", Duration: 166 * time.Second, PublishDate: at(11, 24, 15), PublishPrecision: PrecisionMonth},
+		{VideoID: "dummyVideo5", Title: "Spherical F", Duration: 86 * time.Second, PublishDate: at(4, 24, 15), PublishPrecision: PrecisionMonth},
+		{VideoID: "dummyVideo6", Title: "Station G", LiveStatus: LiveNow},
+	}
+	if len(items) != len(want) {
+		t.Fatalf("items = %d, want %d", len(items), len(want))
+	}
+	for i, w := range want {
+		w.Index, w.Author, w.ChannelID = i, "Channel A", "UCaaaaaaaaaaaaaaaaaaaaaa"
+		got, err := items[i].toEntry(i, listedAt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != w {
+			t.Errorf("entry %d = %+v\nwant %+v", i, got, w)
+		}
+	}
+}
+
+// YouTube leaves the channel's row off some entries, so the views and the age
+// come first, and off a TV episode, which says which one it is and no age. The
+// avatar still names and links the channel.
+func TestParseBrowseInitial_EntriesWithoutAChannelRow(t *testing.T) {
+	body := readFixture(t, "playlist_browse_lockup_channelless.json")
+	meta, items, _, err := parseBrowseInitial(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.author != "Owner Name" {
+		t.Errorf("author = %q, want the sidebar's owner", meta.author)
+	}
+	const channelA, showB = "UCaaaaaaaaaaaaaaaaaaaaaa", "UCbbbbbbbbbbbbbbbbbbbbbb"
+	age := listedAt.AddDate(-17, 0, 0)
+	want := []PlaylistEntry{
+		{VideoID: "dummyVideo0", Title: "Lecture 1", Author: "Channel A", ChannelID: channelA, Duration: 2862 * time.Second, Index: 0, PublishDate: age, PublishPrecision: PrecisionYear},
+		{VideoID: "dummyVideo1", Title: "Lecture 2", Author: "Channel A", ChannelID: channelA, Duration: 2389 * time.Second, Index: 1, PublishDate: age, PublishPrecision: PrecisionYear},
+		{VideoID: "dummyVideo2", Title: "Episode 2", Author: "Show B", ChannelID: showB, Duration: 3544 * time.Second, Index: 2},
+	}
+	if len(items) != len(want) {
+		t.Fatalf("items = %d, want %d", len(items), len(want))
+	}
+	for i, w := range want {
+		if got, err := items[i].toEntry(i, listedAt); err != nil || got != w {
+			t.Errorf("entry %d = %+v, %v\nwant %+v", i, got, err, w)
+		}
+	}
+
+	// The avatar's label is worded in HL. Read in English alone, it leaves the
+	// name empty rather than wrong.
+	_, items, _, err = parseBrowseInitial(bytes.ReplaceAll(body, []byte("Go to channel Channel A"), []byte("Zu Kanal „Channel A“")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e, err := items[0].toEntry(0, listedAt); err != nil || e.Author != "" || e.ChannelID != channelA {
+		t.Errorf("in German: channel = %q (%s), %v; want the ID alone", e.Author, e.ChannelID, err)
+	}
+}
+
+// YouTube still lays some playlists out as a playlistVideoListRenderer. An item
+// there states its age in videoInfo, a collaboration's byline opens the same
+// dialog a lockup's avatars do, and the page words its owner "by NAME".
+func TestParseBrowseInitial_VideoListLayout(t *testing.T) {
+	meta, items, token, err := parseBrowseInitial(readFixture(t, "playlist_browse_videolist.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.author != "Owner Name" || token != "OLD_CONT_1" {
+		t.Errorf("author = %q, token = %q, want the bare name and OLD_CONT_1", meta.author, token)
+	}
+	want := []PlaylistEntry{
+		{VideoID: "dummyVideo0", Title: "Song A", Duration: 217 * time.Second, PublishDate: listedAt.AddDate(-9, 0, 0)},
+		{VideoID: "dummyVideo1", Title: "Collaboration B", Duration: 232 * time.Second, PublishDate: listedAt.AddDate(-4, 0, 0)},
+	}
+	if len(items) != len(want) {
+		t.Fatalf("items = %d, want %d", len(items), len(want))
+	}
+	for i, w := range want {
+		w.Index, w.Author, w.ChannelID, w.PublishPrecision = i, "Channel A", "UCaaaaaaaaaaaaaaaaaaaaaa", PrecisionYear
+		if got, err := items[i].toEntry(i, listedAt); err != nil || got != w {
+			t.Errorf("entry %d = %+v, %v\nwant %+v", i, got, err, w)
+		}
+	}
+}
+
+// A listing resumed on a later page of that layout reads the owner there.
+func TestParseBrowseContinuation_VideoListOwner(t *testing.T) {
+	page := func(item string) []byte {
+		return []byte(`{"metadata": {"playlistMetadataRenderer": {"title": "List"}},
+			"sidebar": {"playlistSidebarRenderer": {"items": [{"playlistSidebarSecondaryInfoRenderer": {"videoOwner": {"videoOwnerRenderer": {"title": {"runs": [{"text": "by Owner Name"}]}}}}}]}},
+			"onResponseReceivedActions": [{"appendContinuationItemsAction": {"continuationItems": [` + item + `]}}]}`)
+	}
+	for _, tc := range []struct{ name, item, want string }{
+		{"video list", `{"playlistVideoRenderer": {"videoId": "ccccccccccc", "title": {"runs": [{"text": "Song C"}]}, "lengthSeconds": "300"}}`, "Owner Name"},
+		// The lockup layout states the bare name, so there it is the channel's own.
+		{"lockups", `{"lockupViewModel": {"contentId": "dummyVideo2", "metadata": {"lockupMetadataViewModel": {"title": {"content": "Song C"}}}}}`, "by Owner Name"},
+	} {
+		meta, _, _, err := parseBrowseContinuation(page(tc.item))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if meta.author != tc.want {
+			t.Errorf("%s: author = %q, want %q", tc.name, meta.author, tc.want)
+		}
+	}
+}
+
+// Under another HL the ages and the upcoming badge are words the parser does
+// not read, so the entries come back undated and unmarked. The channels do not
+// depend on the wording, a collaboration's included.
+func TestParseBrowseInitial_UploadsFeedInGerman(t *testing.T) {
+	body := strings.NewReplacer(
+		"18 hours ago", "vor 18 Stunden",
+		"Streamed 2 days ago", "vor 2 Tagen gestreamt",
+		"3.5K watching", "3518 aktive Zuschauer",
+		"8 waiting", "8 warten",
+		`Scheduled for 12/28/26, 11:00\u202fAM`, "Geplant für: 28.12.26, 11:00",
+		`"Upcoming"`, `"Anstehend"`,
+		"Channel A and Channel B", "Channel A und Channel B",
+		"1 month ago", "vor 1 Monat",
+		"8 months ago", "vor 8 Monaten",
+	).Replace(string(readFixture(t, "playlist_browse_lockup_uploads.json")))
+	_, items, _, err := parseBrowseInitial([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, it := range items {
+		e, err := it.toEntry(i, listedAt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !e.PublishDate.IsZero() || e.PublishPrecision != PrecisionUnknown || e.LiveStatus == LiveUpcoming {
+			t.Errorf("entry %d = %v (%v), live status %v; want no date and no upcoming mark", i, e.PublishDate, e.PublishPrecision, e.LiveStatus)
+		}
+		if e.Author != "Channel A" || e.ChannelID != "UCaaaaaaaaaaaaaaaaaaaaaa" {
+			t.Errorf("entry %d channel = %q (%s), want Channel A's", i, e.Author, e.ChannelID)
+		}
+	}
+}
+
+// Some channels' names end in a space on a listing, where the player trims them:
+// in the page's header, and in its title, as much as on an entry.
+func TestParseBrowseInitial_NamesAreTrimmed(t *testing.T) {
+	body := strings.ReplaceAll(string(readFixture(t, "playlist_browse_lockup_uploads.json")), `Channel A"`, `Channel A "`)
+	meta, items, _, err := parseBrowseInitial([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.author != "Channel A" || meta.title != "Uploads from Channel A" {
+		t.Errorf("playlist = %q by %q, want no space at the end", meta.title, meta.author)
+	}
+	for _, i := range []int{0, 4} { // an ordinary entry and the collaboration
+		if e, err := items[i].toEntry(i, listedAt); err != nil || e.Author != "Channel A" {
+			t.Errorf("entry %d Author = %q, %v; want %q", i, e.Author, err, "Channel A")
+		}
+	}
+}
+
+// Only a canonical channel ID is reported as one, from either place a lockup
+// links a channel.
+func TestToEntry_LockupChannelIDIsChecked(t *testing.T) {
+	fixture := string(readFixture(t, "playlist_browse_lockup_uploads.json"))
+	for _, bad := range []string{"FEwhat_to_watch", "UCtruncated"} {
+		_, items, _, err := parseBrowseInitial([]byte(strings.ReplaceAll(fixture, "UCaaaaaaaaaaaaaaaaaaaaaa", bad)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, i := range []int{0, 4} { // an ordinary entry and the collaboration
+			e, err := items[i].toEntry(i, listedAt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if e.ChannelID != "" || e.Author != "Channel A" {
+				t.Errorf("entry %d linked to %s: channel = %q (%q), want the name and no ID", i, bad, e.Author, e.ChannelID)
+			}
+		}
 	}
 }
 
@@ -68,7 +271,7 @@ func TestParseBrowseContinuation_LockupShape(t *testing.T) {
 	if len(items) != 1 {
 		t.Fatalf("items = %d, want 1", len(items))
 	}
-	e, err := items[0].toEntry(0)
+	e, err := items[0].toEntry(0, listedAt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -339,7 +542,7 @@ func TestToEntry_NonVideoLockupIsError(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &it); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := it.toEntry(0); err == nil || !strings.Contains(err.Error(), "not a video") {
+	if _, err := it.toEntry(0, listedAt); err == nil || !strings.Contains(err.Error(), "not a video") {
 		t.Fatalf("err = %v, want a not-a-video error", err)
 	}
 }
@@ -392,6 +595,86 @@ func TestSplitItems_ContinuationMarkerVariants(t *testing.T) {
 				t.Errorf("entries = %d, want 0 (marker is not an entry)", len(entries))
 			}
 		})
+	}
+}
+
+// The wordings are the ones 1,500 entries of an uploads feed and an ordinary
+// list held. YouTube floors, so the result is the latest the video can be.
+func TestRelativeAge(t *testing.T) {
+	at := func(y int, m time.Month, d int) time.Time { return time.Date(y, m, d, 15, 30, 0, 0, time.UTC) }
+	ago := func(d time.Duration) time.Time { return listedAt.Add(-d) }
+	cases := []struct {
+		text string
+		want time.Time
+		unit DatePrecision
+	}{
+		{"1 second ago", ago(time.Second), PrecisionSecond},
+		{"45 seconds ago", ago(45 * time.Second), PrecisionSecond},
+		{"1 minute ago", ago(time.Minute), PrecisionMinute},
+		{"59 minutes ago", ago(59 * time.Minute), PrecisionMinute},
+		{"1 hour ago", ago(time.Hour), PrecisionHour},
+		{"18 hours ago", ago(18 * time.Hour), PrecisionHour},
+		{"1 day ago", at(2026, 12, 23), PrecisionDay},
+		{"6 days ago", at(2026, 12, 18), PrecisionDay},
+		{"1 week ago", at(2026, 12, 17), PrecisionWeek},
+		{"4 weeks ago", at(2026, 11, 26), PrecisionWeek},
+		{"1 month ago", at(2026, 11, 24), PrecisionMonth},
+		{"11 months ago", at(2026, 1, 24), PrecisionMonth},
+		{"1 year ago", at(2025, 12, 24), PrecisionYear},
+		{"14 years ago", at(2012, 12, 24), PrecisionYear},
+		{"Streamed 7 hours ago", ago(7 * time.Hour), PrecisionHour},
+		{"Streamed 1 day ago", at(2026, 12, 23), PrecisionDay},
+		{"Streamed 2 weeks ago", at(2026, 12, 10), PrecisionWeek},
+		{"Streamed 8 months ago", at(2026, 4, 24), PrecisionMonth},
+		// The other things the same row says.
+		{"46K views", time.Time{}, PrecisionUnknown},
+		{"3.5K watching", time.Time{}, PrecisionUnknown},
+		{"8 waiting", time.Time{}, PrecisionUnknown},
+		{"Scheduled for 12/28/26, 11:00\u202fAM", time.Time{}, PrecisionUnknown},
+		{"vor 18 Stunden", time.Time{}, PrecisionUnknown},
+		{"vor 2 Tagen gestreamt", time.Time{}, PrecisionUnknown},
+		{"", time.Time{}, PrecisionUnknown},
+	}
+	for _, tc := range cases {
+		if got, unit := relativeAge(tc.text, listedAt); !got.Equal(tc.want) || unit != tc.unit {
+			t.Errorf("relativeAge(%q) = %v (%v), want %v (%v)", tc.text, got, unit, tc.want, tc.unit)
+		}
+	}
+}
+
+// A month or a year back lands on the same day, or on the month's last when it
+// has no such day.
+func TestRelativeAge_MonthEnd(t *testing.T) {
+	day := func(y int, m time.Month, d int) time.Time { return time.Date(y, m, d, 9, 0, 0, 0, time.UTC) }
+	cases := []struct {
+		now  time.Time
+		text string
+		want time.Time
+	}{
+		{day(2026, 3, 31), "1 month ago", day(2026, 2, 28)},
+		{day(2028, 3, 31), "1 month ago", day(2028, 2, 29)},
+		{day(2026, 12, 31), "1 month ago", day(2026, 11, 30)},
+		{day(2026, 12, 31), "10 months ago", day(2026, 2, 28)},
+		{day(2028, 2, 29), "1 year ago", day(2027, 2, 28)},
+		{day(2028, 2, 29), "4 years ago", day(2024, 2, 29)},
+	}
+	for _, tc := range cases {
+		if got, _ := relativeAge(tc.text, tc.now); !got.Equal(tc.want) {
+			t.Errorf("on %s, %q = %s, want %s", tc.now.Format("2006-01-02"), tc.text, got.Format("2006-01-02"), tc.want.Format("2006-01-02"))
+		}
+	}
+}
+
+func TestDatePrecision(t *testing.T) {
+	order := []DatePrecision{PrecisionUnknown, PrecisionYear, PrecisionMonth, PrecisionWeek, PrecisionDay, PrecisionHour, PrecisionMinute, PrecisionSecond}
+	names := []string{"unknown", "year", "month", "week", "day", "hour", "minute", "second"}
+	for i, p := range order {
+		if p.String() != names[i] {
+			t.Errorf("DatePrecision(%d) = %q, want %q", p, p, names[i])
+		}
+		if i > 0 && p <= order[i-1] {
+			t.Errorf("%v does not order after %v", p, order[i-1])
+		}
 	}
 }
 
@@ -468,7 +751,7 @@ func TestParseBrowseInitial_LiveMarkers(t *testing.T) {
 		}
 		want := []LiveStatus{LiveNow, LiveUpcoming, LiveNone}
 		for i, w := range want {
-			e, err := items[i].toEntry(i)
+			e, err := items[i].toEntry(i, listedAt)
 			if err != nil {
 				t.Fatal(err)
 			}

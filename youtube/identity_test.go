@@ -197,7 +197,7 @@ func TestExtract_WatchPageFallbackUsesChromeMajor(t *testing.T) {
 			case strings.HasSuffix(r.URL.Path, "/base.js"):
 				return fixtureResp(http.StatusOK, []byte(stsBaseJS)), nil
 			case strings.HasSuffix(r.URL.Path, "/v1/player"):
-				return fixtureResp(http.StatusOK, login), nil // every InnerTube client age-gated
+				return fixtureResp(http.StatusOK, login), nil // every InnerTube client login-walled
 			}
 			t.Errorf("unexpected request: %s", r.URL)
 			return fixtureResp(http.StatusNotFound, nil), nil

@@ -513,6 +513,9 @@ func TestClassifyError_SidecarResponse(t *testing.T) {
 		{name: "video-unavailable", status: 422, code422: waxtap.SidecarCodeVideoUnavailable,
 			details: "LOGIN_REQUIRED", reason: "video unplayable: This video is private",
 			exit: 3, code: "video-restricted"},
+		{name: "video-unavailable, age gate", status: 422, code422: waxtap.SidecarCodeVideoUnavailable,
+			details: "LOGIN_REQUIRED", reason: "video unplayable: Sign in to confirm your age",
+			exit: 3, code: "age-restricted"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

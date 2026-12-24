@@ -106,14 +106,20 @@ local file, `transcode` and `normalize` also a directory (`-r` recurses), and
   `--sponsorblock-on-error fail` makes it an error.
 - Scripting: `--json` is a stable contract (`schemaVersion` 4) and `--quiet`
   prints only the output path. Failures are `{"code", "message"}` objects; a
-  refused playlist adds `kind` (`not-found`, `private`, or `unviewable`).
-  `--list --json` carries the playlist's `author` and the `videoCount` YouTube
-  states, which can differ from the entries listed. A listing that
-  `--max-items` or a failed page cut short carries a `continuation`, and
-  `--continuation` lists on from it. A run that succeeds
-  reports what it had to say as `warnings` and `notes`, whose codes are listed
-  in [docs/warnings-and-notes.md](docs/warnings-and-notes.md). Exit codes are
-  [below](#exit-codes).
+  refused playlist adds `kind` (`not-found`, `private`, or `unviewable`). A run
+  that succeeds reports what it had to say as `warnings` and `notes`, whose
+  codes are listed in [docs/warnings-and-notes.md](docs/warnings-and-notes.md).
+  Exit codes are [below](#exit-codes).
+- Listings: `--list --json` carries the playlist's `author` and the
+  `videoCount` YouTube states, which can differ from the entries listed. An
+  entry's `publishDate` is estimated from the age the listing states ("8 months
+  ago"): the video came out on that UTC day or up to one `publishDatePrecision`
+  earlier. A live or upcoming entry has no date, and under an `--hl` other than
+  English none has. `--client web` gives the date YouTube states instead, in
+  any language. `channelId` belongs to the entry's `author`, except that
+  listing a channel puts that channel's ID on every entry, its VEVO uploads
+  included. A listing that `--max-items` or a failed page cut short carries a
+  `continuation`, and `--continuation` lists on from it.
 
 ## Library
 
@@ -158,9 +164,9 @@ a playlist or channel link without a request.
 - Availability failures (`ErrVideoUnavailable`, `ErrAgeRestricted`,
   `ErrGeoBlocked`, `ErrLiveContent`, and siblings) are typed sentinels a feed
   consumer should skip. `ErrTemporarilyUnavailable` means retry.
-- `Video.CoverURL` names a video's thumbnail as a JPEG, with no request.
-  `Video.Thumbnails` lists YouTube's own URLs, and a WEB client's can serve
-  WebP or AVIF.
+- `Video.CoverURL` names a video's thumbnail as a widescreen JPEG, with no
+  request. `Video.Thumbnails` lists YouTube's own URLs, and a WEB client's can
+  serve WebP or AVIF.
 
 The [package documentation](https://pkg.go.dev/github.com/colespringer/waxtap/v3)
 has the full error taxonomy, and [`example_test.go`](example_test.go) has

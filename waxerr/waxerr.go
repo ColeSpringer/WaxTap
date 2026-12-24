@@ -41,7 +41,10 @@ var (
 var (
 	ErrVideoUnavailable = errors.New("waxtap: video unavailable")
 	ErrVideoRestricted  = errors.New("waxtap: video restricted")
-	ErrLoginRequired    = errors.New("waxtap: login required")
+	// ErrLoginRequired indicates a video that wants a sign-in or an interactive
+	// confirmation. A bot check answers it too, and that is about the session or
+	// the address, not the video, so it can pass later.
+	ErrLoginRequired = errors.New("waxtap: login required")
 	// ErrLiveContent indicates a stream that is currently live. Unlike
 	// ErrLiveNotStarted, waiting will not make it a downloadable VOD until it ends.
 	ErrLiveContent = errors.New("waxtap: live content is not supported")
@@ -49,11 +52,11 @@ var (
 	// not begun, or a live stream that is offline. It may become available later,
 	// which distinguishes it from ErrLiveContent (a stream currently live).
 	ErrLiveNotStarted = errors.New("waxtap: live stream has not started")
-	// ErrAgeRestricted indicates an age-gated video. The token-free native
-	// clients leading the default chain have bypassed age-gating in testing, so
-	// this is near-unreachable unless a stricter client is forced.
+	// ErrAgeRestricted indicates an age-gated video. YouTube gates it on every
+	// client, so forcing another one does not help.
 	ErrAgeRestricted = errors.New("waxtap: age-restricted video")
-	// ErrMembersOnly indicates a video available only to channel members.
+	// ErrMembersOnly indicates a video available only to members: a channel's, or
+	// YouTube Premium's.
 	ErrMembersOnly = errors.New("waxtap: members-only video")
 	// ErrGeoBlocked indicates a video blocked in the request IP's country/region.
 	ErrGeoBlocked     = errors.New("waxtap: video is not available in this region")

@@ -237,9 +237,12 @@ func TestPlayabilityClassification(t *testing.T) {
 		fixture string
 		want    error
 	}{
-		// LOGIN_REQUIRED with an age reason stays login-required; only
-		// AGE_CHECK_REQUIRED maps to ErrAgeRestricted.
+		// LOGIN_REQUIRED covers a bot check, an age gate, and a private video.
 		{"login required", "player_login_required.json", waxerr.ErrLoginRequired},
+		{"age gate", "player_age_gate.json", waxerr.ErrAgeRestricted},
+		{"age gate, ios", "player_age_gate_ios.json", waxerr.ErrAgeRestricted},
+		// Under another HL the wording says nothing and the flag beside it decides.
+		{"age gate, hl=de", "player_age_gate_de.json", waxerr.ErrAgeRestricted},
 		{"private", "player_private.json", waxerr.ErrVideoRestricted},
 		{"unavailable", "player_unavailable.json", waxerr.ErrVideoUnavailable},
 		{"age restricted", "player_age_restricted.json", waxerr.ErrAgeRestricted},
@@ -269,6 +272,7 @@ func TestClassifyUnplayableReason(t *testing.T) {
 		want   error
 	}{
 		{"available to this channel's members", waxerr.ErrMembersOnly},
+		{"Only Premium members can watch afterparty content", waxerr.ErrMembersOnly},
 		{"not available in your country", waxerr.ErrGeoBlocked},
 		{"blocked in your region", waxerr.ErrGeoBlocked},
 		{"Remember to like and subscribe", waxerr.ErrVideoUnavailable}, // not members
@@ -338,7 +342,9 @@ func TestClassifyPlayability(t *testing.T) {
 		want           error
 	}{
 		{"LOGIN_REQUIRED", "This video is private", waxerr.ErrVideoRestricted},
-		{"LOGIN_REQUIRED", "Sign in to confirm your age", waxerr.ErrLoginRequired},
+		{"LOGIN_REQUIRED", "Sign in to confirm your age", waxerr.ErrAgeRestricted},
+		{"LOGIN_REQUIRED", "This video may be inappropriate for some users.", waxerr.ErrAgeRestricted},
+		{"LOGIN_REQUIRED", "Sign in to confirm you’re not a bot", waxerr.ErrLoginRequired},
 		{"AGE_CHECK_REQUIRED", "", waxerr.ErrAgeRestricted},
 		{"CONTENT_CHECK_REQUIRED", "", waxerr.ErrLoginRequired},
 		{"LIVE_STREAM_OFFLINE", "", waxerr.ErrLiveNotStarted},

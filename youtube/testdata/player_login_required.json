@@ -1,10 +1,10 @@
 {
   "playabilityStatus": {
     "status": "LOGIN_REQUIRED",
-    "reason": "Sign in to confirm your age"
+    "reason": "Sign in to confirm you’re not a bot"
   },
   "videoDetails": {
     "videoId": "testVideo01",
-    "title": "Age Gated"
+    "title": "Bot Check"
   }
 }

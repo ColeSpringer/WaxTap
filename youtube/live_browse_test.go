@@ -13,6 +13,7 @@ import (
 	"context"
 	"os"
 	"testing"
+	"time"
 )
 
 // TestLive_BrowseCapture fetches a playlist's initial browse page through the
@@ -58,7 +59,7 @@ func TestLive_ParseBrowseFile(t *testing.T) {
 	}
 	t.Logf("title=%q author=%q count=%d items=%d token=%dB", meta.title, meta.author, meta.videoCount, len(items), len(token))
 	for i, it := range items[:min(3, len(items))] {
-		e, err := it.toEntry(i)
+		e, err := it.toEntry(i, time.Now())
 		if err != nil {
 			t.Errorf("toEntry(%d): %v", i, err)
 			continue

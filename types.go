@@ -128,6 +128,8 @@ type (
 	// Availability reports whether a video is publicly listed. It is set only when a
 	// watch-page metadata pass runs (see WithFullMetadata), else AvailabilityUnknown.
 	Availability = youtube.Availability
+	// DatePrecision is the unit a PlaylistEntry's PublishDate is known to.
+	DatePrecision = youtube.DatePrecision
 	// Music is what a video states about the one recording it carries: title,
 	// artists, album, release date, and copyright line. Video.Music is nil for
 	// a video that states none.
@@ -165,6 +167,18 @@ const (
 	AvailabilityUnknown  = youtube.AvailabilityUnknown
 	AvailabilityPublic   = youtube.AvailabilityPublic
 	AvailabilityUnlisted = youtube.AvailabilityUnlisted
+)
+
+// DatePrecision values, coarse to fine.
+const (
+	PrecisionUnknown = youtube.PrecisionUnknown // no date
+	PrecisionYear    = youtube.PrecisionYear
+	PrecisionMonth   = youtube.PrecisionMonth
+	PrecisionWeek    = youtube.PrecisionWeek
+	PrecisionDay     = youtube.PrecisionDay
+	PrecisionHour    = youtube.PrecisionHour
+	PrecisionMinute  = youtube.PrecisionMinute
+	PrecisionSecond  = youtube.PrecisionSecond
 )
 
 // MusicSource values.
@@ -839,10 +853,12 @@ type EnumerateOptions struct {
 	// measured.
 	Continuation string
 	// Enrich refreshes entries with InfoBasic calls made at bounded concurrency.
-	// A successful call overlays its entry's title, author, and duration with
-	// what it fetched, keeping a listing value where the fetch had none, and
-	// attaches the fetch as PlaylistEntry.Video, whose doc states the rule; a
-	// failed one is added to Playlist.Errors as an EnrichError naming the entry.
+	// A successful call overlays its entry's title, author, channel ID,
+	// duration, and publish date with what it fetched, keeping a listing value
+	// where the fetch had none, and attaches the fetch as PlaylistEntry.Video,
+	// whose doc states the rule; a failed one is added to Playlist.Errors as an
+	// EnrichError naming the entry. The default clients fetch a date only with
+	// WithFullMetadata in EnrichOptions.
 	//
 	// This is also where the metadata throttle is escaped: a session that has
 	// asked about enough videos is refused the rest, worded exactly like a

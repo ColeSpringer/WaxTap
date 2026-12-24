@@ -693,10 +693,11 @@ func Classify(input string) (Link, error) { return youtube.Classify(input) }
 // later call; a context deadline that runs out after the first page is such a
 // failure, so what was listed comes back with it. With Enrich set, InfoBasic calls refresh entries at bounded
 // concurrency, MaxEnrich caps how many from the front, and EnrichOptions shape
-// each call. A successful call overlays its entry's title, author, and duration
-// with what it fetched, keeping a listing value where the fetch had none, and
-// attaches the fetched metadata as PlaylistEntry.Video, whose doc states the
-// rule; item-level failures are added to Playlist.Errors as EnrichError values.
+// each call. A successful call overlays its entry's title, author, channel ID,
+// duration, and publish date with what it fetched, keeping a listing value where
+// the fetch had none, and attaches the fetched metadata as PlaylistEntry.Video,
+// whose doc states the rule; item-level failures are added to Playlist.Errors as
+// EnrichError values.
 func (c *Client) Enumerate(ctx context.Context, url string, opts EnumerateOptions) (*Playlist, error) {
 	if opts.MaxItems < 0 {
 		return nil, configErr("Enumerate: MaxItems must be >= 0, got %d", opts.MaxItems)
@@ -741,7 +742,7 @@ func (c *Client) Enumerate(ctx context.Context, url string, opts EnumerateOption
 		return nil, channelEnumerateError(err, url, channelID)
 	}
 	if opts.Enrich {
-		if err := c.enrichEntries(ctx, pl, opts); err != nil {
+		if err := c.enrichEntries(ctx, pl, opts, channelID != ""); err != nil {
 			return pl, err
 		}
 	}
@@ -840,6 +841,8 @@ const maxEnrichRotations = 4
 // cancellation stops enrichment early. Retried entries do not report progress
 // twice; the count is of entries settled, not of requests made.
 //
+// channelFeed says the listing is a channel's, whose ID its entries keep.
+//
 // # The metadata throttle
 //
 // A guest session that asks about enough videos stops being told about any of
@@ -864,7 +867,7 @@ const maxEnrichRotations = 4
 // Retrying without rotating first is deliberately not done: the window is
 // session-scoped and positional, so an immediate retry re-enters the same closed
 // window, fails identically, and triples the load on the failing share.
-func (c *Client) enrichEntries(ctx context.Context, pl *Playlist, opts EnumerateOptions) error {
+func (c *Client) enrichEntries(ctx context.Context, pl *Playlist, opts EnumerateOptions, channelFeed bool) error {
 	limit := c.opts.Concurrency.Downloads
 	if limit <= 0 {
 		limit = 4
@@ -942,7 +945,7 @@ func (c *Client) enrichEntries(ctx context.Context, pl *Playlist, opts Enumerate
 					}
 					return
 				}
-				refreshEntry(&pl.Entries[i], v)
+				refreshEntry(&pl.Entries[i], v, channelFeed)
 				if report {
 					settled()
 				}
@@ -972,16 +975,23 @@ func (c *Client) enrichEntries(ctx context.Context, pl *Playlist, opts Enumerate
 }
 
 // refreshEntry overlays what an enrichment fetched onto its listing entry, by
-// the rule PlaylistEntry.Video documents: a fetched title, author, or duration
-// wins, an empty one keeps the listing's, and the channel ID is filled only
-// when the listing carried none (a mixed-channel playlist has no byline
-// browseId). v is the fetched Video, never nil, and is attached unchanged.
-func refreshEntry(e *PlaylistEntry, v *Video) {
+// the rule PlaylistEntry.Video documents: a fetched title, author, channel ID,
+// duration, or publish date wins, and an empty one keeps the listing's. A
+// channel feed's entries keep the ID they were stamped with, since an artist's
+// feed lists what the artist's VEVO channel uploaded. v is the fetched Video,
+// never nil, and is attached unchanged.
+func refreshEntry(e *PlaylistEntry, v *Video, channelFeed bool) {
 	e.Video = v
 	e.Title = cmp.Or(v.Title, e.Title)
 	e.Author = cmp.Or(v.Author, e.Author)
 	e.Duration = cmp.Or(v.Duration, e.Duration)
-	e.ChannelID = cmp.Or(e.ChannelID, v.ChannelID)
+	if !channelFeed {
+		e.ChannelID = cmp.Or(v.ChannelID, e.ChannelID)
+	}
+	// YouTube states a date as a timestamp, where the listing gave an age.
+	if !v.PublishDate.IsZero() {
+		e.PublishDate, e.PublishPrecision = v.PublishDate, PrecisionSecond
+	}
 	// A fetch reaches only entries the listing did not mark, so this can add
 	// LiveWasLive (a completed stream lists as an ordinary video) and never
 	// contradicts a marker: LiveNone leaves the listing's value alone.

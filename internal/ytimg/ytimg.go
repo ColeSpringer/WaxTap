@@ -56,12 +56,23 @@ func (r Rung) Frame() string {
 	return r.Name[i:]
 }
 
+// Wide reports whether the rung is drawn on i.ytimg.com's 16:9 canvas. The
+// other renders are 4:3, with bars around a widescreen picture.
+func (r Rung) Wide() bool {
+	return strings.HasPrefix(r.Name, "maxres") ||
+		strings.HasPrefix(r.Name, "hq720") ||
+		strings.HasPrefix(r.Name, "mq")
+}
+
 // Size is a render i.ytimg.com keeps of each picture, named after the picture
 // it shows.
 type Size struct {
 	Name string // the render of the video's thumbnail, such as "hqdefault"
 	Stem string // what a frame number follows, such as the "hq" of hq2
 }
+
+// MQDefault is the 320x180 render, the one 16:9 size every video has.
+var MQDefault = Size{Name: "mqdefault", Stem: "mq"}
 
 // At returns the rung of size s that shows r's picture.
 func (r Rung) At(s Size) Rung {

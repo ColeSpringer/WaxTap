@@ -24,7 +24,7 @@ type Video struct {
 
 	// Thumbnails is the thumbnail ladder as YouTube lists it, largest listed
 	// area first. A WEB ladder's URLs can serve WebP or AVIF;
-	// [Video.CoverURL] names the video's thumbnail as a JPEG.
+	// [Video.CoverURL] names the video's thumbnail as a widescreen JPEG.
 	Thumbnails []Thumbnail
 	Chapters   []Chapter // chapter markers in playback order
 

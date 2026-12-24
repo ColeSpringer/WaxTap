@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 // lockupItem builds a video-lockup playlist item; an empty title makes toEntry
@@ -32,7 +34,7 @@ func TestEnumerateIndexAdvancesOnParseError(t *testing.T) {
 		lockupItem(t, "ccccccccccc", "C"),
 	}
 	rawPos := 0
-	c.appendPlaylistItems(pl, items, EnumOptions{}, &rawPos)
+	c.appendPlaylistItems(pl, items, time.Now(), EnumOptions{}, &rawPos)
 	if len(pl.Entries) != 2 {
 		t.Fatalf("entries = %d, want 2 (the untitled one failed)", len(pl.Entries))
 	}
@@ -90,6 +92,44 @@ func TestEnumerateChannelIDFromByline(t *testing.T) {
 	if pl.Entries[1].ChannelID != "" {
 		t.Errorf("entry[1].ChannelID = %q, want empty (no byline browseId)", pl.Entries[1].ChannelID)
 	}
+}
+
+// An entry's age counts back from when its own page was read, however long the
+// pages before it took, and the date comes out in UTC.
+func TestEnumerateDatesCountFromTheirPage(t *testing.T) {
+	browse := readFixture(t, "playlist_browse_lockup_uploads.json")
+	cont := []byte(`{"onResponseReceivedActions": [{"appendContinuationItemsAction": {"continuationItems": [
+		{"lockupViewModel": {"contentId": "dummyVideo7", "contentType": "LOCKUP_CONTENT_TYPE_VIDEO", "metadata": {"lockupMetadataViewModel": {
+			"title": {"content": "Video H"},
+			"metadata": {"contentMetadataViewModel": {"metadataRows": [
+				{"metadataParts": [{"text": {"content": "Channel A"}}]},
+				{"metadataParts": [{"text": {"content": "2M views"}}, {"text": {"content": "18 hours ago"}}]}
+			]}}
+		}}}}
+	]}}]}`)
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		c := newTestClient(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			body, _ := readAll(r)
+			if bytes.Contains(body, []byte("UPLOADS_CONT_1")) {
+				time.Sleep(time.Hour)
+				return fixtureResp(http.StatusOK, cont), nil
+			}
+			return fixtureResp(http.StatusOK, browse), nil
+		}))
+		pl, err := c.Enumerate(t.Context(), "PLtest", EnumOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(pl.Entries) != 8 {
+			t.Fatalf("entries = %v, want the 7 of the first page and the 1 after it", entryIDs(pl))
+		}
+		for i, want := range map[int]time.Time{0: start.Add(-18 * time.Hour), 7: start.Add(-17 * time.Hour)} {
+			if got := pl.Entries[i].PublishDate; !got.Equal(want) || got.Location() != time.UTC {
+				t.Errorf("entry %d PublishDate = %v, want %v", i, got, want.UTC())
+			}
+		}
+	})
 }
 
 // TestEnumerateSkipKeepsPagingAndIndex omits a matching entry, keeps paging, and

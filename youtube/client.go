@@ -901,8 +901,9 @@ type EnumOptions struct {
 	// can insert entries anywhere, so Stop on one would drop items. Use Skip for the
 	// general case. Stop is checked before Skip.
 	Stop func(id string) bool
-	// ChannelID, when set, is stamped onto every entry. A channel-feed enumeration
-	// already knows the uploader, so no per-video Enrich is needed.
+	// ChannelID, when set, is stamped onto every entry. It is the channel whose
+	// feed is listed, and an artist's feed includes what the artist's VEVO
+	// channel uploaded.
 	ChannelID string
 	// Continuation is an earlier call's Playlist.Continuation for the same
 	// playlist. The listing picks up there, with MaxItems counting from it.
@@ -980,7 +981,7 @@ func (c *Client) Enumerate(ctx context.Context, playlistID string, o EnumOptions
 	// skipped) so PlaylistEntry.Index survives Skip. It lives here, not in
 	// appendPlaylistItems, so it persists across pages.
 	rawPos := from.Index
-	used, halted := c.appendPlaylistItems(pl, items, o, &rawPos)
+	used, halted := c.appendPlaylistItems(pl, items, time.Now(), o, &rawPos)
 	if o.OnPage != nil {
 		o.OnPage(len(pl.Entries))
 	}
@@ -1006,7 +1007,7 @@ func (c *Client) Enumerate(ctx context.Context, playlistID string, o EnumOptions
 			break
 		}
 		page, items, next, dropped = next, more, after, 0
-		used, halted = c.appendPlaylistItems(pl, items, o, &rawPos)
+		used, halted = c.appendPlaylistItems(pl, items, time.Now(), o, &rawPos)
 		if o.OnPage != nil {
 			o.OnPage(len(pl.Entries))
 		}
@@ -1207,11 +1208,12 @@ func (c *Client) playlistProfile() ClientProfile {
 }
 
 // appendPlaylistItems adds entries up to MaxItems, applying the Skip/Stop
-// predicates and the channel stamp. rawPos advances for every video entry (kept
+// predicates and the channel stamp. readAt is when the page arrived, which its
+// entries' ages count back from. rawPos advances for every video entry (kept
 // or skipped) so PlaylistEntry.Index stays the true playlist position. used is
 // how many items it consumed, short of len(items) when the MaxItems cap or Stop
 // cut the page, and halted reports that Stop did.
-func (c *Client) appendPlaylistItems(pl *Playlist, items []playlistItem, o EnumOptions, rawPos *int) (used int, halted bool) {
+func (c *Client) appendPlaylistItems(pl *Playlist, items []playlistItem, readAt time.Time, o EnumOptions, rawPos *int) (used int, halted bool) {
 	for i, it := range items {
 		if reachedLimit(pl, o.MaxItems) {
 			return i, false
@@ -1224,7 +1226,7 @@ func (c *Client) appendPlaylistItems(pl *Playlist, items []playlistItem, o EnumO
 			*rawPos++ // a skipped entry still consumes a playlist position
 			continue
 		}
-		entry, err := it.toEntry(*rawPos)
+		entry, err := it.toEntry(*rawPos, readAt)
 		if err != nil {
 			pl.Errors = append(pl.Errors, err) // partial enumeration is not fatal
 			// A video item that failed to parse still occupied a playlist position,

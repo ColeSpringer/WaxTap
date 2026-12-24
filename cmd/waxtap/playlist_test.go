@@ -64,6 +64,62 @@ func TestEmitPlaylistListRendersLiveMarkers(t *testing.T) {
 	}
 }
 
+// An entry's date prints the way info's does, beside the unit it is known to.
+// The string holds a day at best, so a finer unit prints as day. An entry with
+// no date or channel leaves the keys out.
+func TestEmitPlaylistListDatesAndChannel(t *testing.T) {
+	const channel = "UCaaaaaaaaaaaaaaaaaaaaaa"
+	estimate := time.Date(2026, 4, 24, 15, 30, 0, 0, time.UTC)
+	fetched := time.Date(2026, 12, 23, 20, 22, 0, 0, time.FixedZone("", -8*60*60)) // the 24th in UTC
+	cases := []struct {
+		name                     string
+		entry                    waxtap.PlaylistEntry
+		date, precision, channel any
+	}{
+		{"year", waxtap.PlaylistEntry{ChannelID: channel, PublishDate: estimate, PublishPrecision: waxtap.PrecisionYear}, "2026-04-24", "year", channel},
+		{"month", waxtap.PlaylistEntry{PublishDate: estimate, PublishPrecision: waxtap.PrecisionMonth}, "2026-04-24", "month", nil},
+		{"week", waxtap.PlaylistEntry{PublishDate: estimate, PublishPrecision: waxtap.PrecisionWeek}, "2026-04-24", "week", nil},
+		{"day", waxtap.PlaylistEntry{PublishDate: estimate, PublishPrecision: waxtap.PrecisionDay}, "2026-04-24", "day", nil},
+		{"hour", waxtap.PlaylistEntry{PublishDate: estimate, PublishPrecision: waxtap.PrecisionHour}, "2026-04-24", "day", nil},
+		{"fetched", waxtap.PlaylistEntry{PublishDate: fetched, PublishPrecision: waxtap.PrecisionSecond}, "2026-12-23", "day", nil},
+		{"undated", waxtap.PlaylistEntry{ChannelID: channel}, nil, nil, channel},
+	}
+	pl := &waxtap.Playlist{ID: "PLx"}
+	for i, tc := range cases {
+		tc.entry.VideoID, tc.entry.Title, tc.entry.Index = fmt.Sprintf("dummyVideo%d", i), "T", i
+		pl.Entries = append(pl.Entries, tc.entry)
+	}
+	var out bytes.Buffer
+	env := &appEnv{out: &out, errOut: io.Discard, cfg: &appConfig{json: true}}
+	if err := emitPlaylistList(env, pl, 0, false); err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Entries []map[string]any `json:"entries"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+		t.Fatalf("unmarshal %q: %v", out.String(), err)
+	}
+	if len(doc.Entries) != len(cases) {
+		t.Fatalf("entries = %d, want %d", len(doc.Entries), len(cases))
+	}
+	for i, tc := range cases {
+		got := [3]any{doc.Entries[i]["publishDate"], doc.Entries[i]["publishDatePrecision"], doc.Entries[i]["channelId"]}
+		if want := [3]any{tc.date, tc.precision, tc.channel}; got != want {
+			t.Errorf("%s: publishDate, publishDatePrecision, channelId = %v, want %v", tc.name, got, want)
+		}
+	}
+
+	out.Reset()
+	env.cfg.json = false
+	if err := emitPlaylistList(env, pl, 0, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); strings.Contains(got, "2026") || strings.Contains(got, channel) {
+		t.Errorf("the human listing prints a date or a channel ID:\n%s", got)
+	}
+}
+
 // The title line says what a --max-items cap cut, or that YouTube counts more
 // than it listed; the document carries the count and the owner when known.
 func TestEmitPlaylistListCountAndAuthor(t *testing.T) {

@@ -24,7 +24,8 @@ func plainRung(name string, w, h int, query string) Thumbnail {
 	return Thumbnail{URL: "https://i.ytimg.com/vi/dummyVideo0/" + name + ".jpg" + query, Width: w, Height: h}
 }
 
-// The ladders are the shapes each client lists, live on 2026-12-20.
+// The ladders are the shapes each client lists, live on 2026-12-24. Only the
+// 16:9 renders are free of the bars a widescreen picture has on a 4:3 canvas.
 func TestCoverURL(t *testing.T) {
 	const base = "https://i.ytimg.com/vi/dummyVideo0/"
 	cases := []struct {
@@ -37,7 +38,7 @@ func TestCoverURL(t *testing.T) {
 			append([]Thumbnail{{URL: "https://i.ytimg.com/vi_webp/dummyVideo0/maxresdefault.webp", Width: 1920, Height: 1080}}, webResizes("hqdefault")...),
 			base + "maxresdefault.jpg",
 		},
-		{"web without maxres", webResizes("hqdefault"), base + "hqdefault.jpg"},
+		{"web without hd", webResizes("hqdefault"), base + "mqdefault.jpg"},
 		// A Short that lists frame 2 keeps it: the default names can hold
 		// another picture.
 		{
@@ -45,20 +46,34 @@ func TestCoverURL(t *testing.T) {
 			append([]Thumbnail{plainRung("maxres2", 1920, 1080, "?sqp=-oaymwEmaxres&rs=AOn4CLsigned")}, webResizes("hq2")...),
 			base + "maxres2.jpg",
 		},
+		{"web short without hd", webResizes("hq2"), base + "mq2.jpg"},
 		{"visionos short", []Thumbnail{plainRung("hq720_2", 1280, 720, ""), plainRung("mq2", 320, 180, "")}, base + "hq720_2.jpg"},
 		{"visionos hd", []Thumbnail{plainRung("hq720", 1280, 720, ""), plainRung("mqdefault", 320, 180, "")}, base + "hq720.jpg"},
 		{"visionos without hd", []Thumbnail{plainRung("mqdefault", 320, 180, "")}, base + "mqdefault.jpg"},
 		{
 			"android_vr",
 			[]Thumbnail{plainRung("sddefault", 640, 480, ""), plainRung("hqdefault", 480, 360, ""), plainRung("mqdefault", 320, 180, ""), plainRung("default", 120, 90, "")},
-			base + "sddefault.jpg",
+			base + "mqdefault.jpg",
 		},
-		{"ios without sddefault", []Thumbnail{plainRung("hqdefault", 480, 360, "?sqp=-oaymwEhq&rs=AOn4CLsigned")}, base + "hqdefault.jpg"},
+		{"ios", []Thumbnail{plainRung("sddefault", 640, 480, ""), plainRung("hqdefault", 480, 360, "")}, base + "mqdefault.jpg"},
+		{"ios without sddefault", []Thumbnail{plainRung("hqdefault", 480, 360, "?sqp=-oaymwEhq&rs=AOn4CLsigned")}, base + "mqdefault.jpg"},
+		{
+			"ios short",
+			[]Thumbnail{plainRung("sd2", 640, 480, "?sqp=-oaymwEsd&rs=AOn4CLsigned"), plainRung("hq2", 480, 360, "?sqp=-oaymwEhq&rs=AOn4CLsigned")},
+			base + "mq2.jpg",
+		},
+		// About one WEB answer in 650 came without a ladder.
+		{"no ladder", nil, base + "mqdefault.jpg"},
 		// A replaced thumbnail's revision moves the URL when the picture changes.
 		{
 			"replaced thumbnail",
 			[]Thumbnail{plainRung("hq720", 1280, 720, "?v=6ae4fb55"), plainRung("mqdefault", 320, 180, "?v=6ae4fb55")},
 			base + "hq720.jpg?v=6ae4fb55",
+		},
+		{
+			"replaced thumbnail, ios",
+			[]Thumbnail{plainRung("sddefault", 640, 480, "?v=6ae4fb55"), plainRung("hqdefault", 480, 360, "?v=6ae4fb55")},
+			base + "mqdefault.jpg?v=6ae4fb55",
 		},
 	}
 	for _, tc := range cases {
@@ -70,7 +85,7 @@ func TestCoverURL(t *testing.T) {
 		})
 	}
 
-	if got := (&Video{ID: "dummyVideo0"}).CoverURL(); got != "" {
-		t.Errorf("CoverURL() with no ladder = %q, want none", got)
+	if got := (&Video{}).CoverURL(); got != "" {
+		t.Errorf("CoverURL() of a video with no ID = %q, want none", got)
 	}
 }

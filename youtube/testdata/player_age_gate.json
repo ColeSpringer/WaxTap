@@ -1,0 +1,13 @@
+{
+  "playabilityStatus": {
+    "status": "LOGIN_REQUIRED",
+    "reason": "Sign in to confirm your age",
+    "desktopLegacyAgeGateReason": 1
+  },
+  "videoDetails": {
+    "videoId": "testVideo01",
+    "title": "Age Gated",
+    "lengthSeconds": "142",
+    "isPrivate": false
+  }
+}
