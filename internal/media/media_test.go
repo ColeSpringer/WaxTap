@@ -2342,21 +2342,12 @@ func overstatedSidx(t *testing.T, frag []byte) []byte {
 	return out
 }
 
-// TestPlanEncodeCapsEveryCodecAtOneWidth pins the property an album's
-// group measurement rests on: for one codec and one spec, every source wide
-// enough to be folded is folded to the same count.
-//
-// loudness.groupPass builds a mixed album's timeline at that one count, and
-// refuses a set that names two, because one timeline carries one width and a
-// member folded to a width its own encode does not deliver would put the
-// album's gain on figures that describe no file that was written. Client
-// .ProcessAlbum derives its folds from this function, so what makes that
-// refusal unreachable is the table below rather than anything in WaxTap.
-//
-// The caps are WaxFlow's encoders', so a dependency bump is what would change
-// them. This is the test that says so: a codec that folds 8 channels to 6 and
-// 3 to 2 would make an album of the two a set groupPass has to refuse, and the
-// fix then is per-member widths in the timeline, not a wider cap here.
+// TestPlanEncodeCapsEveryCodecAtOneWidth pins how WaxFlow's encoders cap a
+// source, which a dependency bump could change: for one codec and one spec,
+// every source wider than the cap is folded to the same count, and none is
+// widened. Client.ProcessAlbum measures a track at the width its plan names
+// where that is a fold, so one its encode widened would be measured narrower
+// than it is delivered.
 func TestPlanEncodeCapsEveryCodecAtOneWidth(t *testing.T) {
 	r := NewRunner(RunnerConfig{})
 	ctx := context.Background()
@@ -2385,11 +2376,9 @@ func TestPlanEncodeCapsEveryCodecAtOneWidth(t *testing.T) {
 				}
 			}
 			if len(folds) > 1 {
-				t.Errorf("folds to %v; one codec and one spec must name one fold width, since an album builds one timeline at it", folds)
+				t.Errorf("folds to %v, want one codec and one spec to name one fold width", folds)
 			}
-			// The other half of the precondition: nothing escapes the fold.
-			// A member left at its source width beside a folded one would
-			// deliver a second width, which is the set groupPass refuses.
+			// Nothing escapes the fold: every source above it takes it.
 			for fold := range folds {
 				for _, w := range widths {
 					if w <= fold {

@@ -33,6 +33,7 @@ func outputExtFor(f TranscodeFormat) string {
 // is silent. WaxTap keeps no copy of those tables: the figure is read off
 // WaxFlow's own plan of the encode.
 func TestProcessReportsTheRateTheEncoderRanAt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)

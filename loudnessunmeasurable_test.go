@@ -25,6 +25,7 @@ func wavFrom(t *testing.T, dir, name string, data []byte) string {
 // clip was too short, silent, or merely very quiet, and the three call for
 // different things from the user.
 func TestProcessWarnsLoudnessUnmeasurable(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name string
@@ -71,6 +72,7 @@ func TestProcessWarnsLoudnessUnmeasurable(t *testing.T) {
 // are reported: the output line is the one a reader checks to see the run
 // landed, so it must not be the one left unexplained.
 func TestProcessWarnsLoudnessUnmeasurableBothSides(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	in := wavFrom(t, dir, "silent.wav", mediatest.SilenceWAV(5, 2))
@@ -104,6 +106,7 @@ func TestProcessWarnsLoudnessUnmeasurableBothSides(t *testing.T) {
 // two peak modes are covered because they take different code paths to the same
 // answer (cap post-measures once, limit runs the gain search).
 func TestProcessLoudnessAppliedFalseWhenNoGainCouldApply(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name string
@@ -156,6 +159,7 @@ func TestProcessLoudnessAppliedFalseWhenNoGainCouldApply(t *testing.T) {
 // normalized: the flag reports whether a gain could apply, not whether the
 // number happened to be nonzero.
 func TestProcessLoudnessAppliedTrueOnZeroGain(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	in := wavFrom(t, dir, "tone.wav", mediatest.SineWAV(3, 2))

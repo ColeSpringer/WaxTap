@@ -110,6 +110,11 @@ goreleaser release --snapshot --clean
 Live tests can be rate-limited or bot-walled from CI or datacenter IPs. A skip is
 expected; a cipher failure is not.
 
+The root package's slower audio tests call `t.Parallel()`. One after another
+they ran past `go test`'s 10-minute limit under `-race` in CI, so give a new one
+the call too, unless it swaps a package variable (`probeRangeBudget`,
+`sidecarSleep`) or checks timing.
+
 On Windows the suite can fail across every httptest-backed package at once with
 `connectex: Only one usage of each socket address`. That is ephemeral-port
 exhaustion, not a code failure: the default pool is 16384 ports and each is held

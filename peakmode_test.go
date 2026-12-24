@@ -58,6 +58,7 @@ func hasWarning(res *Result, code WarningCode) bool {
 // loudness are far apart: the default cap policy lands well short of the target and
 // says so, and limit either reaches the target or reports that it could not.
 func TestPeakModeCapMissesAndWarns(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	in := peakFixture(t, dir)
 	const target = -14.0
@@ -98,6 +99,7 @@ func TestPeakModeCapMissesAndWarns(t *testing.T) {
 // TestPeakModeAttenuatingNeverWarns: normalizing down cannot be held back by the
 // ceiling, so neither policy warns and both land on the target.
 func TestPeakModeAttenuatingNeverWarns(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	in := synthSine(t, dir, "in.flac", 3, "flac") // ~-9 LUFS, peak ~-6 dBTP
 	const target = -23.0

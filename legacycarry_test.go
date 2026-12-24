@@ -62,6 +62,7 @@ func appendTo(t *testing.T, path string, tail []byte) {
 // no tags WaxLabel's own view holds, so its transfer carries nothing. The
 // carry writes what the ID3v1 block holds instead, and reports it carried.
 func TestCarryTagsCarriesAnID3v1OnlyMP3(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -133,6 +134,7 @@ func strayID3v2(t *testing.T, c *Client, dir string, edit func(*waxlabel.Editor)
 // are the file's tags. What the stray tag holds and the comments lack is
 // carried, its cover included; what both hold comes from the comments.
 func TestCarryTagsCarriesAStrayID3v2AheadOfFLAC(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -192,6 +194,7 @@ func TestCarryTagsCarriesAStrayID3v2AheadOfFLAC(t *testing.T) {
 // the ID3v1 tag, is legacy content no WaxLabel accessor returns, so the carry
 // cannot bring it and says so, beside carrying the ID3v1 values it can.
 func TestCarryTagsSaysALyrics3BlockStaysBehind(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -318,6 +321,7 @@ func mp3WithAPE(t *testing.T, c *Client, dir string, seconds int, text map[strin
 // number that MP4 stores as a number is carried; a back cover MP4 can hold
 // only without its role is downgraded.
 func TestCarryTagsGradesAnMP3sAPEv2Tag(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
 	png := mediatest.PNGBytes(mediatest.SolidCover(32, 32, color.RGBA{G: 200, A: 255}))
@@ -352,6 +356,7 @@ func TestCarryTagsGradesAnMP3sAPEv2Tag(t *testing.T) {
 // LRC-timed lyrics a legacy tag holds alone move through a cut as the
 // source's own do: a line in the removed span goes, and the rest shift.
 func TestCarryTagsCutRemapsLegacyLyrics(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
 	in := mp3WithAPE(t, c, dir, 6, map[string]string{"Lyrics": "[00:01.00]one\n[00:03.00]three\n[00:05.00]five"}, nil)

@@ -79,6 +79,7 @@ func truncatedFixture(t *testing.T, dir, name string, format TranscodeFormat, ke
 // right thing to do and the wrong thing to do silently: the run stays exit 0
 // and reports the damage as a warning.
 func TestProcessWarnsInputDamage(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name   string
@@ -155,6 +156,7 @@ func TestProcessWarnsInputDamage(t *testing.T) {
 // leaves for the read reaches the warning with no output written: a truncated
 // ADTS stream declares no length, so nothing else would say it was short.
 func TestMeasureOnlyWarnsReadDamage(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	_, truncated := damagedFixture(t, dir, "in.aac", FormatAAC)
@@ -175,6 +177,7 @@ func TestMeasureOnlyWarnsReadDamage(t *testing.T) {
 // read found: a truncated payload the probe reads clean reaches the caller
 // as input-damage, and a whole file reports nothing.
 func TestMeasureReportsInputDamage(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	// "m.aac", not "m": damagedFixture writes the file under the name
 	// verbatim, and an extensionless AAC lands in flat MP4, which declares
@@ -205,6 +208,7 @@ func TestMeasureReportsInputDamage(t *testing.T) {
 // container and the samples; a copy into a container that carries the trim
 // raises nothing.
 func TestProcessWarnsGaplessDroppedOnACopyIntoADTS(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -243,6 +247,7 @@ func TestProcessWarnsGaplessDroppedOnACopyIntoADTS(t *testing.T) {
 // lazy, so the probe passes the file clean and the resync is found by the
 // read, and every frame is still there, so no span outruns the file.
 func TestCutWarningsCarryNoMemberPrefix(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	intact, _ := damagedFixture(t, dir, "in.mp3", FormatMP3)
@@ -331,6 +336,7 @@ func TestInputRemarksSplitDamageFromNotes(t *testing.T) {
 // header claims: inside it the cut runs, past it the spec is rejected before
 // the engine reads a sample, exactly as an undamaged file behaves.
 func TestCutOnTruncatedSourcePostClamp(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	_, truncated := damagedFixture(t, dir, "in.flac", FormatFLAC)
@@ -402,6 +408,7 @@ func TestNoOpRunCountsWhatTheProbeSettled(t *testing.T) {
 // what the source declared, and one that removes the tail holds everything it
 // asked for and counts nothing. The findings are the file's either way.
 func TestCutCountsTruncationOnlyThroughTheEnd(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	_, truncated := damagedFixture(t, dir, "in.flac", FormatFLAC) // about 1.76 s held of a declared 3
@@ -436,6 +443,7 @@ func TestCutCountsTruncationOnlyThroughTheEnd(t *testing.T) {
 // track is identifiable without opening every output, and a batch of damaged
 // rips does not bury the summary under one warning per file.
 func TestProcessAlbumWarnsInputDamageFolded(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	// Cut short by a fraction of a second: an album refuses a track missing
@@ -492,6 +500,7 @@ func TestProcessAlbumWarnsInputDamageFolded(t *testing.T) {
 // measured over the 60% of a track the file still holds describes nothing,
 // whether the album is being written or only measured.
 func TestProcessAlbumRefusesATrackCutShort(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name   string
@@ -565,6 +574,7 @@ func corruptedFixture(t *testing.T, dir, name string, format TranscodeFormat, n 
 // evidence of how much went missing. A transcode that silently delivered part
 // of the audio at exit 0 was the bug; it succeeds with the damage reported.
 func TestProcessWarnsShortDecode(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	intact, corrupt := corruptedFixture(t, dir, "in.ogg", FormatVorbis, 512)
@@ -604,6 +614,7 @@ func TestProcessWarnsShortDecode(t *testing.T) {
 // threshold a short decode is held to, and folds the damage into its one
 // warning.
 func TestProcessFillsAFLACHoleWithSilence(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -655,6 +666,7 @@ func TestProcessFillsAFLACHoleWithSilence(t *testing.T) {
 // by is refused, for the reason a short decode is, whether the album is being
 // written or only measured.
 func TestProcessAlbumRefusesATrackWithALargeHole(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -704,6 +716,7 @@ func TestProcessAlbumRefusesATrackWithALargeHole(t *testing.T) {
 // much audio it read, which is the same evidence: a measurement over part of a
 // track is not a measurement of the track.
 func TestMeasureOnlyWarnsShortDecode(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	_, corrupt := corruptedFixture(t, dir, "in.ogg", FormatVorbis, 512)
@@ -730,6 +743,7 @@ func TestMeasureOnlyWarnsShortDecode(t *testing.T) {
 // nothing. The refusal must name the file, not make the user count members,
 // and it must keep the covered-vs-declared cause.
 func TestProcessAlbumRefusesShortDecodeNamingTrack(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	intact, corrupt := corruptedFixture(t, dir, "in.ogg", FormatVorbis, 512)
@@ -759,6 +773,7 @@ func TestProcessAlbumRefusesShortDecodeNamingTrack(t *testing.T) {
 // ended N samples into a span that declared M" and the CLI called it an I/O
 // failure.
 func TestCutOnTruncatedLazyPayloadMeasuresFirst(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name   string
@@ -825,6 +840,7 @@ func TestCutOnTruncatedLazyPayloadMeasuresFirst(t *testing.T) {
 // header claimed: a truncated source's declared total would put a 3 s source
 // duration and a 500 ms removal beside a 1.3 s output.
 func TestCutOnTruncatedLazyPayloadReportsMeasuredNumbers(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	_, truncated := damagedFixture(t, dir, "in.mp3", FormatMP3)

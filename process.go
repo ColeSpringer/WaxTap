@@ -929,26 +929,20 @@ func (a *albumLevels) warn(em *emitter, mode PeakMode) {
 	em.warn(WarnOutputClipping, detail)
 }
 
-// probeChannels reports a file's channel count, or 0 when it cannot be probed.
-// It is best-effort on purpose: it exists to describe a fold, and failing to
-// describe one must not fail the album.
-// timelineMemberRe matches the index in WaxFlow's album errors, which name a
-// member three ways: "timeline member N cannot be mixed into..." at plan time,
-// "timeline member N could not be positioned" at the seam, and a bare
-// "member N: " prefix from waxerr.Annotate at run time, which arrives after the
-// classifier has prepended its own text. Dropping the "timeline" word matches
-// all three; the word boundary keeps it from finding one inside another word
-// ("remember 3", a file named "dismember 2.flac"), which would relabel an
-// unrelated failure with the wrong track. A non-match only means the error goes
-// out without a filename, never that it goes missing.
-var timelineMemberRe = regexp.MustCompile(`\bmember (\d+)`)
+// groupMemberRe matches the index in an album error, which names the member as
+// "group member N: ", behind a classifier's own text where one prepended any.
+// The word boundary keeps it from finding one inside another word ("remember
+// 3", a file named "dismember 2.flac"), which would relabel an unrelated
+// failure with the wrong track. A non-match only means the error goes out
+// without a filename, never that it goes missing.
+var groupMemberRe = regexp.MustCompile(`\bmember (\d+)`)
 
-// albumTrackError names the track file behind a WaxFlow timeline error, which
-// reports members by index. An album error that says "member 1" makes the user
+// albumTrackError names the track file behind an album error, which reports
+// members by index. An album error that says "member 1" makes the user
 // count their inputs; one that names the file does not. Anything the pattern
 // does not match passes through unchanged.
 func albumTrackError(err error, inputs []string) error {
-	m := timelineMemberRe.FindStringSubmatch(err.Error())
+	m := groupMemberRe.FindStringSubmatch(err.Error())
 	if m == nil {
 		return err
 	}

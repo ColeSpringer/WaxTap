@@ -261,16 +261,16 @@ func TestProcessWMASource(t *testing.T) {
 }
 
 // An album takes the members whose headers state their length only
-// approximately, which the engine's timeline refuses at plan time until they
-// are measured: ASF states a rounded duration (and WMA carries no padding
+// approximately: ASF states a rounded duration (and WMA carries no padding
 // count, so a decode delivers whole frames past it), and a WAV carrying MP3
-// frames counts everything they decode to. The per-track measurement reads
-// every file to its end and hands the count to the timeline, so the album
-// runs, every output holds its audio and its metadata, and the mixed rates
-// (8, 22.05 and 44.1 kHz) conform to the envelope. The MP3 member also
-// carries the one engine remark a fixture here can trigger, which the album
-// reports under its own code, apart from damage.
+// frames counts everything they decode to. The measurement decodes each member
+// to its end and each track is encoded on its own, so the album runs, every
+// output holds its audio and its metadata, and the rates (8, 22.05 and
+// 44.1 kHz) need not agree. The MP3 member also carries the one engine remark a
+// fixture here can trigger, which the album reports under its own code, apart
+// from damage.
 func TestProcessAlbumTakesAdvisoryLengths(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	wma := filepath.Join(dir, "in.wma")

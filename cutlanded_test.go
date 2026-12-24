@@ -38,6 +38,7 @@ func segmentedOpus(t *testing.T, dir, name string) string {
 // warns once naming both. The figures ride on the result so a consumer reads
 // numbers rather than parsing the sentence.
 func TestProcessCopyCutReportsTheSnappedJoins(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	in := segmentedOpus(t, dir, "in.opus")
@@ -68,6 +69,7 @@ func TestProcessCopyCutReportsTheSnappedJoins(t *testing.T) {
 // holds, not on the one the request described: a mark after the cut moves by
 // the audio that actually went.
 func TestProcessCopyCutRemapsChaptersOntoTheLandedTimeline(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	in := segmentedOpus(t, dir, "in.opus")
@@ -116,6 +118,7 @@ func TestProcessCopyCutRemapsChaptersOntoTheLandedTimeline(t *testing.T) {
 // is whole, and nothing warns of a chapter time the format cannot store. This
 // is the shape of trimming a chaptered M4A or M4B.
 func TestProcessCopyCutKeepsAACChaptersOnTheirStep(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	wav := filepath.Join(dir, "src.wav")
@@ -171,6 +174,7 @@ func TestProcessCopyCutKeepsAACChaptersOnTheirStep(t *testing.T) {
 // copy-exact needs a container that can state a trim per packet, and delivers
 // exact interior tails: only the head of the second span moves.
 func TestProcessCopyExactSplicesTheInteriorTails(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	in := segmentedOpus(t, dir, "in.opus")
@@ -221,6 +225,7 @@ func mustChapters(t *testing.T, ctx context.Context, path string) []waxlabel.Cha
 // fallback loses nothing and says nothing, and a packet copy has nothing to
 // say.
 func TestProcessSmartCutSaysWhenItDecoded(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)

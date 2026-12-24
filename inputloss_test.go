@@ -20,6 +20,7 @@ import (
 // of the length it declares and no silence, a FLAC with a hole the reverse,
 // and a whole file reports nothing at all.
 func TestProcessCountsInputLoss(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -76,8 +77,12 @@ func TestProcessCountsInputLoss(t *testing.T) {
 	if m.InputLoss == nil || *m.InputLoss != *short.InputLoss {
 		t.Errorf("Measure's InputLoss = %+v, want the %+v the write counted", m.InputLoss, *short.InputLoss)
 	}
-	if clean, err := c.Measure(ctx, intact); err != nil || clean.InputLoss != nil {
-		t.Errorf("Measure of a whole file: InputLoss = %+v, err = %v", clean.InputLoss, err)
+	clean, err := c.Measure(ctx, intact)
+	if err != nil {
+		t.Fatalf("Measure of a whole file: %v", err)
+	}
+	if clean.InputLoss != nil {
+		t.Errorf("Measure of a whole file: InputLoss = %+v, want nil", clean.InputLoss)
 	}
 }
 
@@ -109,6 +114,7 @@ func damagedADTS(t *testing.T, c *Client, dir string) (intact, damaged string) {
 // behind it with silence in its place, and the frame's samples are counted
 // lost. It used to end the run with an error, whatever else the file held.
 func TestProcessPlaysOnPastADamagedAACFrame(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -149,6 +155,7 @@ func TestProcessPlaysOnPastADamagedAACFrame(t *testing.T) {
 // states them at its output's rate, so they add up against the file the
 // caller is holding, and the time they cover does not move.
 func TestInputLossFollowsTheOutputRate(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -185,6 +192,7 @@ func TestInputLossFollowsTheOutputRate(t *testing.T) {
 // present for a cut that keeps the end of a file cut short, absent for one
 // that removes the tail and so holds everything it asked for.
 func TestCutInputLossOnlyThroughTheEnd(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -217,6 +225,7 @@ func TestCutInputLossOnlyThroughTheEnd(t *testing.T) {
 // lost nothing, from a measurement and from a write alike. Only a loss under
 // the half second an album refuses a track over can be there.
 func TestAlbumCountsInputLossPerTrack(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)

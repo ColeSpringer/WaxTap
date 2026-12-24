@@ -123,6 +123,7 @@ func albumWarning(res *AlbumProcessResult, code WarningCode) (Warning, bool) {
 // mode, which clamps the album under the true-peak ceiling, must not warn at
 // all.
 func TestProcessAlbumWarnsOutputClipping(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	hot := filepath.Join(dir, "hot.wav")
 	if err := os.WriteFile(hot, mediatest.HotFloatWAV(1, 2, 13), 0o644); err != nil {
@@ -188,6 +189,7 @@ func TestProcessAlbumWarnsOutputClipping(t *testing.T) {
 // with no way to opt out. The album-wide clamp leaves the limiter idle, so the
 // delivered spacing is the input spacing.
 func TestProcessAlbumCapPreservesSpacing(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	tracks := albumFixtures(t, dir)
 	c := newOfflineClient(t)
@@ -225,6 +227,7 @@ func TestProcessAlbumCapPreservesSpacing(t *testing.T) {
 // The clamp costs loudness, and that cost used to be silent: ProcessAlbum never
 // warned at all, so a miss past the project's own 1 LU threshold went unreported.
 func TestProcessAlbumCapWarnsOnShortfall(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	tracks := albumFixtures(t, dir)
 	res, err := newOfflineClient(t).ProcessAlbum(context.Background(), tracks, -6, TranscodeSpec{Format: FormatFLAC}, WithAlbumPeakMode(PeakCap))
@@ -250,6 +253,7 @@ func TestProcessAlbumCapWarnsOnShortfall(t *testing.T) {
 // An attenuating gain never engages the limiter, so both modes land on the target
 // analytically and neither needs a second pass over the outputs to find out.
 func TestProcessAlbumAttenuatingDerivesDelivered(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	tracks := albumFixtures(t, dir)
 	c := newOfflineClient(t)
@@ -291,6 +295,7 @@ func TestProcessAlbumAttenuatingDerivesDelivered(t *testing.T) {
 // around one would report a miss of zero and prove nothing. CrestWAV carries four
 // transients a second, which the gate does count.
 func TestProcessAlbumLimitMeasuresAndWarns(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	var tracks []AlbumTrack
 	for _, n := range []string{"a", "b"} {
@@ -344,6 +349,7 @@ func TestProcessAlbumLimitMeasuresAndWarns(t *testing.T) {
 // its own detection an --album --format mp3 run on a surround master exits 0 with
 // an empty warnings array and half the channels gone.
 func TestProcessAlbumWarnsImplicitDownmix(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	var tracks []AlbumTrack
 	for _, n := range []string{"a", "b"} {
@@ -409,6 +415,7 @@ func TestMeasureAlbumNamesUnreadableTrack(t *testing.T) {
 // album gain derived from them, describes audio the encoder never meters, and
 // a surround album lands a fold's worth off target.
 func TestProcessAlbumMeasuresAtTheEncodersWidth(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -467,13 +474,11 @@ func TestProcessAlbumMeasuresAtTheEncodersWidth(t *testing.T) {
 	}
 }
 
-// An album mixing a surround member with a stereo one is measured as a group:
-// the timeline places the narrower member into the widest layout with its
-// missing positions silent, which is loudness-neutral, so the group figure is
-// what every member contributes at its own width. What is still refused is a
-// member whose positions have no home in that layout, and that refusal names
-// the track.
+// An album mixing a surround member with a stereo one is measured as a group,
+// each member decoded at its own width, so the stereo one measures in it what
+// it measures alone. ProcessAlbum encodes each track on its own.
 func TestAlbumMeasuresMixedWidthsAsAGroup(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	wide := filepath.Join(dir, "wide.wav")
@@ -528,6 +533,7 @@ func TestAlbumMeasuresMixedWidthsAsAGroup(t *testing.T) {
 // home in the first's. Each member is now decoded at its own width, so the
 // set has no envelope to be refused by and each track's encode stands alone.
 func TestAlbumMeasuresAMemberWhosePositionsDiffer(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	// FL|FR|FC|LFE|BL|BR, which is audio.DefaultLayout(6).
@@ -572,10 +578,9 @@ func TestAlbumMeasuresAMemberWhosePositionsDiffer(t *testing.T) {
 	}
 }
 
-// albumTrackError names the track behind every shape WaxFlow words a member
-// refusal in: the plan-time "timeline member N", the seam refusal, and the
-// run-time "member N: " prefix waxerr.Annotate adds, which arrives after a
-// classifier has already prepended its own text.
+// albumTrackError names the track behind both shapes a member's failure comes
+// in: led by its index where the file would not open, and behind a classifier's
+// own text where the read failed.
 func TestAlbumTrackErrorNamesEveryMemberShape(t *testing.T) {
 	inputs := []string{"/tmp/first.flac", "/tmp/second.flac"}
 	for _, tc := range []struct {
@@ -583,9 +588,8 @@ func TestAlbumTrackErrorNamesEveryMemberShape(t *testing.T) {
 		text string
 		want string
 	}{
-		{"plan time", "waxflow: timeline member 1 cannot be mixed into 6 channels", "second.flac"},
-		{"seam", "waxflow: timeline member 0 could not be positioned", "first.flac"},
-		{"run time", "waxtap: unsupported or unreadable input: member 1: short read", "second.flac"},
+		{"would not open", "group member 0: waxtap: unsupported or unreadable input: flac: not a FLAC file", "first.flac"},
+		{"would not read", "waxtap: unsupported or unreadable input: group member 1: short read", "second.flac"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := albumTrackError(errors.New(tc.text), inputs)
@@ -612,6 +616,7 @@ func TestAlbumTrackErrorNamesEveryMemberShape(t *testing.T) {
 // An all-Opus album under cap takes the header path too: every track is a
 // packet copy whose head states the one album gain.
 func TestProcessAlbumWritesHeaderGain(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -692,6 +697,7 @@ func retarget(tracks []AlbumTrack, dir string) []AlbumTrack {
 // does: a listener told an album measures -23 LUFS deserves to know one track
 // stopped decoding halfway.
 func TestMeasureAlbumReportsInputWarnings(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -749,6 +755,7 @@ func albumHasWarning(ws []Warning, code WarningCode) bool {
 // away from the same album to a lossless one. The group is now the union of
 // every member's own gated blocks, so the target codec cannot move the figure.
 func TestAlbumMonoMemberIsNotCountedAsDualMono(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)

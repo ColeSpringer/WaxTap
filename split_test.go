@@ -91,6 +91,7 @@ func TestPlanSplit(t *testing.T) {
 }
 
 func TestSplitWritesPiecesAndTags(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -172,6 +173,7 @@ func TestSplitWritesPiecesAndTags(t *testing.T) {
 // some discs an entire hidden song, and folding it into track 1 or dropping it
 // would both be silent.
 func TestSplitKeepsTheLeadIn(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -290,6 +292,7 @@ func TestPlanSplitRefusals(t *testing.T) {
 // measurement for an MP3, whose probe leaves the frames unwalked, and from
 // the probe for a FLAC, whose open settles the length.
 func TestPlanSplitRefusesATruncatedRip(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name   string
@@ -409,6 +412,7 @@ func TestSplitOutputRefusals(t *testing.T) {
 // The rip's own metadata rides underneath the sheet's: its cover art and the
 // fields the sheet has nothing to say about are kept.
 func TestSplitCarriesTheRipsOwnMetadata(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -450,6 +454,7 @@ func TestSplitCarriesTheRipsOwnMetadata(t *testing.T) {
 // A ripper embeds the sheet in a tag of the rip. It indexes the whole rip, so
 // no piece carries it, and the carry says it was left off.
 func TestSplitLeavesTheRipsCueSheetTagOffThePieces(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -494,6 +499,7 @@ func TestSplitLeavesTheRipsCueSheetTagOffThePieces(t *testing.T) {
 // place, so the piece's report says each of those was left off, not carried:
 // the title and number the sheet replaces, and the ISRC it leaves empty.
 func TestSplitReportsTheFieldsTheSheetReplaces(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -540,6 +546,7 @@ func TestSplitReportsTheFieldsTheSheetReplaces(t *testing.T) {
 // own timeline: shifted to it, and dropped where the piece does not hold them.
 // Carried as they stand they would point at disc positions.
 func TestSplitRemapsTheRipsChapters(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -598,6 +605,7 @@ func TestSplitRemapsTheRipsChapters(t *testing.T) {
 // one on the piece: per-track fields are the sheet's whether or not it filled
 // them in.
 func TestSplitDropsTheRipsTitleWhereTheSheetHasNone(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -645,6 +653,7 @@ func TestSplitDropsTheRipsTitleWhereTheSheetHasNone(t *testing.T) {
 // policy suppresses the warning for such a source. The split has to name the
 // source codec for that to hold.
 func TestSplitDoesNotWarnClippingOnALossyRip(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -697,6 +706,7 @@ func pieceTag(t *testing.T, ctx context.Context, path string, k tag.Key) string 
 // and the audio keeps the disc's own numbering, 2 and up of a total that counts
 // the data track. Written, it would be noise named after a song.
 func TestPlanSplitSkipsADataTrack(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -850,6 +860,7 @@ func TestPlanSplitListsTheDataTracksTheRipHoldsNoneOf(t *testing.T) {
 // does, track 0 with no number of its own, but keeps the title the sheet gave
 // it; the disc's tracks are numbered of a total that leaves it out.
 func TestSplitKeepsATrackZerosTitle(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -963,6 +974,7 @@ func TestPlanSplitHoldsATrailingDataTrack(t *testing.T) {
 // lines: a sheet that leaves the data track out and numbers its audio from 02,
 // or skips a number, still says how many tracks the disc has.
 func TestPlanSplitTrackTotalIsTheDiscsHighestNumber(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -1047,6 +1059,7 @@ func TestPlanSplitRefusesAnEmptyRip(t *testing.T) {
 // leaving it under the sheet's numbers: a single-file rip tagged 1/1 would
 // otherwise hand every piece "of 1".
 func TestSplitClearsATrackTotalThePlanDoesNotState(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -1075,6 +1088,7 @@ func TestSplitClearsATrackTotalThePlanDoesNotState(t *testing.T) {
 // against that measurement too: the rip's own headers refuse a track past the
 // length they claim, with the pieces before it already written.
 func TestSplitHoldsPiecesToTheMeasuredLength(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -1139,6 +1153,7 @@ func TestSplitHoldsPiecesToTheMeasuredLength(t *testing.T) {
 // A measurement is about one rip. A plan pointed at another file after it was
 // made is held to that file's own length, not to the one the plan measured.
 func TestSplitDoesNotCarryAMeasurementToAnotherRip(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -1166,6 +1181,7 @@ func TestSplitDoesNotCarryAMeasurementToAnotherRip(t *testing.T) {
 // piece it falls in and a rip cut short by the piece that runs to its end, and
 // that piece is the one the warning names.
 func TestSplitNamesThePieceThatLostAudio(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)

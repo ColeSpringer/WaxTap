@@ -178,7 +178,10 @@ func TestSponsorBlockTimeoutPrecedence(t *testing.T) {
 		t.Errorf("option timeout = %v, want 3s", got)
 	}
 	// Then the per-operation timeout.
-	c2, _ := New(Options{Timeouts: Timeouts{SponsorBlock: 5 * time.Second}})
+	c2, err := New(Options{Timeouts: Timeouts{SponsorBlock: 5 * time.Second}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got := c2.sponsorBlockTimeout(&CutSpec{}); got != 5*time.Second {
 		t.Errorf("operation timeout = %v, want 5s", got)
 	}

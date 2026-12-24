@@ -83,6 +83,7 @@ func carryItem(t *testing.T, tc *TagCarry, kind CarryKind, key string) CarryItem
 // itemized report says the same: every field carried but the own-audio one,
 // the picture and chapter sets whole.
 func TestCarryTagsAcrossTranscode(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	in := taggedFLAC(t, dir)
@@ -177,6 +178,7 @@ func TestCarryTagsRemuxRestoresOwnAudio(t *testing.T) {
 // TestCarryTagsAlbum pins the album path: ProcessAlbum re-encodes every track
 // through its own loop, and each output still carries the input's metadata.
 func TestCarryTagsAlbum(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	in := taggedFLAC(t, dir)
@@ -275,6 +277,7 @@ func TestRemapChaptersKeepsPointChapters(t *testing.T) {
 // erases chapter Two's content entirely and shifts Three from 2s to 1s; a
 // correct remap is the expected outcome, so nothing warns.
 func TestCarryTagsCutRemapsChapters(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	in := taggedFLAC(t, dir)
@@ -395,9 +398,9 @@ func lyricedFLAC(t *testing.T, dir string) string {
 
 // Synced lyrics follow a cut the way chapters do: survivors shift by the audio
 // removed before them, and a line whose instant was removed goes with it. Each
-// row re-checks the chapters, which guards the chained-document rewrite: a
-// lyrics save built on the pre-chapter document would put the old marks back.
+// row checks the chapters too, which go over in the same write.
 func TestCarryTagsCutRemapsSyncedLyrics(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name       string
@@ -421,6 +424,7 @@ func TestCarryTagsCutRemapsSyncedLyrics(t *testing.T) {
 			remove:      TimeRange{Start: 2 * time.Second, End: 5 * time.Second},
 			wantTimes:   []time.Duration{1500 * time.Millisecond},
 			wantNote:    "1 synced lyric line pointed at removed audio",
+			wantChapts:  []time.Duration{0, 2 * time.Second},
 			wantSets:    1,
 			wantRemoved: 1,
 		},
@@ -428,6 +432,7 @@ func TestCarryTagsCutRemapsSyncedLyrics(t *testing.T) {
 			name:        "removing everything they point at drops the set",
 			remove:      TimeRange{Start: 0, End: 6 * time.Second},
 			wantNote:    "2 synced lyric lines",
+			wantChapts:  []time.Duration{0},
 			wantRemoved: 2,
 		},
 	} {
@@ -478,14 +483,12 @@ func TestCarryTagsCutRemapsSyncedLyrics(t *testing.T) {
 			if !equalTimes(got, tc.wantTimes) {
 				t.Errorf("lyric times = %v, want %v", got, tc.wantTimes)
 			}
-			if tc.wantChapts != nil {
-				var chs []time.Duration
-				for _, c := range doc.Chapters() {
-					chs = append(chs, c.Start)
-				}
-				if !equalTimes(chs, tc.wantChapts) {
-					t.Errorf("chapter starts = %v, want %v (the lyrics rewrite must build on the remapped chapters)", chs, tc.wantChapts)
-				}
+			var chs []time.Duration
+			for _, c := range doc.Chapters() {
+				chs = append(chs, c.Start)
+			}
+			if !equalTimes(chs, tc.wantChapts) {
+				t.Errorf("chapter starts = %v, want %v", chs, tc.wantChapts)
 			}
 		})
 	}
@@ -495,6 +498,7 @@ func TestCarryTagsCutRemapsSyncedLyrics(t *testing.T) {
 // goes, ends with an empty destination: the warning lead must say no metadata
 // carried, not "carried with losses" from the pre-rewrite transfer report.
 func TestCarryTagsCutEmptyingOnlyMetadataSaysNothingCarried(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	wav := filepath.Join(dir, "plain.wav")
@@ -581,6 +585,7 @@ func TestTagCarryRemappedKeepsOrderAndCounts(t *testing.T) {
 // rest of the file's tags says nothing about them, while any other key no
 // reader can project still warns.
 func TestCarryTagsLeavesITunesMachineKeysUnsaid(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -716,6 +721,7 @@ func TestRemapChaptersOfAJoinedFile(t *testing.T) {
 // leaves it off a transfer with the encoder's stamps, so a re-encode that
 // keeps the channels puts it back, and one that folds them down does not.
 func TestCarryTagsKeepsAFLACsChannelMaskThroughAReEncode(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -793,6 +799,7 @@ func TestCarryTagsKeepsAFLACsChannelMaskThroughAReEncode(t *testing.T) {
 // timeline leaves it off and says so, where a re-encode of the whole rip keeps
 // it: carried through a cut it listed tracks past the end of the output.
 func TestCarryTagsLeavesARipsCueSheetOffACut(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -846,6 +853,7 @@ func TestCarryTagsLeavesARipsCueSheetOffACut(t *testing.T) {
 // The line that says whole streams' tags went unread leads the carry's notes,
 // so the cap on the list never drops it behind a tag-heavy file's own losses.
 func TestCarryTagsLeadsWithTheUnreadStreams(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -900,6 +908,7 @@ func TestCarryTagsLeadsWithTheUnreadStreams(t *testing.T) {
 // the reference loudness they were computed toward, which says nothing
 // without them; a plain copy keeps all of it.
 func TestCarryTagsHeaderGainLeavesTheReferenceLoudnessOff(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)

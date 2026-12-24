@@ -257,6 +257,7 @@ func encodeFixture(t *testing.T, c *Client, dir, ext string, codec media.Codec) 
 // read back as written and without a warning: a multi-artist credit must not
 // cost every Art Track download a metadata-embed-failed report.
 func TestDoEmbedWritesMusicTagsIntoEveryContainer(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	c := newOfflineClient(t)
 	v := &youtube.Video{

@@ -48,6 +48,7 @@ func leftovers(t *testing.T, dir string, expected ...string) []string {
 // pipeline: an exclusive output publishes onto a free path and refuses an
 // occupied one, without the pipeline ever holding the destination itself.
 func TestProcessToNewFile(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	c, err := New(Options{})
 	if err != nil {

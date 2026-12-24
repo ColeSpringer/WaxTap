@@ -517,6 +517,7 @@ func synthCodec(name string) media.Codec {
 // has anything to fold, so a caller that only learns the codec has to assume the
 // worst and re-encode.
 func TestProbeAudioReportsChannels(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	c, err := New(Options{})
 	if err != nil {
@@ -581,6 +582,7 @@ func synthSine(t *testing.T, dir, name string, seconds int, codec string) string
 // file holds rather than its extension. An ALAC encode is MP4 whatever it is
 // named, and skipping the flatten there leaves the tags unwritten.
 func TestIsMP4FileSniffsContainer(t *testing.T) {
+	t.Parallel()
 	c := newOfflineClient(t)
 	dir := t.TempDir()
 	ctx := context.Background()
@@ -620,6 +622,7 @@ func TestIsMP4FileSniffsContainer(t *testing.T) {
 }
 
 func TestProcessLocalTranscode(t *testing.T) {
+	t.Parallel()
 	c := newOfflineClient(t)
 	dir := t.TempDir()
 	in := synthSine(t, dir, "in.flac", 2, "flac")
@@ -644,6 +647,7 @@ func TestProcessLocalTranscode(t *testing.T) {
 }
 
 func TestProcessLocalCutTranscode(t *testing.T) {
+	t.Parallel()
 	c := newOfflineClient(t)
 	dir := t.TempDir()
 	in := synthSine(t, dir, "in.flac", 4, "flac")
@@ -1119,6 +1123,7 @@ func TestNew_RejectsUnknownClient(t *testing.T) {
 }
 
 func TestProcessRejectedCutPreservesExistingOutput(t *testing.T) {
+	t.Parallel()
 	c := newOfflineClient(t)
 	dir := t.TempDir()
 	in := synthSine(t, dir, "in.flac", 4, "flac")
@@ -1253,6 +1258,7 @@ func TestProcessTranscodeExtensionlessOutput(t *testing.T) {
 }
 
 func TestProcessPartialOverlapCutSucceeds(t *testing.T) {
+	t.Parallel()
 	c := newOfflineClient(t)
 	dir := t.TempDir()
 	in := synthSine(t, dir, "in.flac", 4, "flac")
@@ -1310,6 +1316,7 @@ func TestProcessLocalCopyRemux(t *testing.T) {
 }
 
 func TestProcessLocalMeasureOnly(t *testing.T) {
+	t.Parallel()
 	c := newOfflineClient(t)
 	dir := t.TempDir()
 	in := synthSine(t, dir, "in.flac", 2, "flac")
@@ -1341,6 +1348,7 @@ func TestProcessLocalMeasureOnly(t *testing.T) {
 // Output: it reports loudness, writes no file, leaves the input in place, and
 // still reaches StageFinalizing.
 func TestProcessMeasureOnlyNoOutput(t *testing.T) {
+	t.Parallel()
 	c := newOfflineClient(t)
 	dir := t.TempDir()
 	in := synthSine(t, dir, "in.flac", 2, "flac")
@@ -1484,6 +1492,7 @@ func TestProcessNoOutputRequiresOutput(t *testing.T) {
 
 // TestMeasureNoScratchDir verifies that pure measurement does not touch TempDir.
 func TestMeasureNoScratchDir(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	in := synthSine(t, dir, "in.flac", 2, "flac")
 	tempDir := filepath.Join(dir, "scratch-never-created")
@@ -1511,6 +1520,7 @@ func TestMeasureNoScratchDir(t *testing.T) {
 }
 
 func TestProcessLocalToWriter(t *testing.T) {
+	t.Parallel()
 	c := newOfflineClient(t)
 	dir := t.TempDir()
 	in := synthSine(t, dir, "in.flac", 1, "flac")
@@ -1529,6 +1539,7 @@ func TestProcessLocalToWriter(t *testing.T) {
 }
 
 func TestProcessLocalLoudnessApply(t *testing.T) {
+	t.Parallel()
 	c := newOfflineClient(t)
 	dir := t.TempDir()
 	in := synthSine(t, dir, "in.flac", 3, "flac")
@@ -1573,6 +1584,7 @@ func TestProcessLoudnessApplyWithoutTranscodeRejected(t *testing.T) {
 }
 
 func TestMeasureAlbum(t *testing.T) {
+	t.Parallel()
 	c := newOfflineClient(t)
 	dir := t.TempDir()
 	a := synthSine(t, dir, "a.flac", 2, "flac")
@@ -1598,6 +1610,7 @@ func TestMeasureAlbum(t *testing.T) {
 // array. The only trace was WaxFlow's own log line on stderr, which --json never
 // sees.
 func TestProcessWarnsImplicitDownmix(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	src := filepath.Join(dir, "surround.wav")
 	if err := os.WriteFile(src, mediatest.SineWAV(1, 6), 0o644); err != nil {
@@ -1649,6 +1662,7 @@ func TestProcessWarnsImplicitDownmix(t *testing.T) {
 // the figure an explicit stereo downmix measures, and the delivered loudness
 // lands on the target rather than the source-width estimate.
 func TestNormalizeMeasuresAtTheEncodersWidth(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	in := filepath.Join(dir, "surround.wav")

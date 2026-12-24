@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -101,8 +102,20 @@ func m4aFixture(t *testing.T) []byte {
 	return encodedProbeFixture(t, FormatAAC, ".m4a")
 }
 
+// probeFixtures holds the encodes by extension, for the tests to share: under
+// the race detector one takes 20 s.
+var (
+	probeFixtureMu sync.Mutex
+	probeFixtures  = map[string][]byte{}
+)
+
 func encodedProbeFixture(t *testing.T, f TranscodeFormat, ext string) []byte {
 	t.Helper()
+	probeFixtureMu.Lock()
+	defer probeFixtureMu.Unlock()
+	if b, ok := probeFixtures[ext]; ok {
+		return b
+	}
 	dir := t.TempDir()
 	wav := filepath.Join(dir, "src.wav")
 	if err := os.WriteFile(wav, mediatest.SineWAV(probeFixtureSeconds, 2), 0o644); err != nil {
@@ -118,6 +131,7 @@ func encodedProbeFixture(t *testing.T, f TranscodeFormat, ext string) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
+	probeFixtures[ext] = b
 	return b
 }
 

@@ -49,6 +49,7 @@ func taggedWVFixture(t *testing.T, c *Client, dir string) string {
 // are dropped (the encode re-derived the samples), and the chapters that have
 // no APEv2 form are reported as a carry loss.
 func TestProcessFLACToWavPackCarriesTags(t *testing.T) {
+	t.Parallel()
 	c := newOfflineClient(t)
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -103,6 +104,7 @@ func TestProcessFLACToWavPackCarriesTags(t *testing.T) {
 // A WavPack source's APEv2 metadata reaches a FLAC output through the same
 // transfer as any readable source (the lossless-library migration shape).
 func TestProcessWavPackToFLACCarriesTags(t *testing.T) {
+	t.Parallel()
 	c := newOfflineClient(t)
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -159,6 +161,7 @@ func TestProcessWavPackCopyKeepsAllTags(t *testing.T) {
 // The album path carries metadata per track through the same pass and folds
 // the per-track carry warnings into one album warning with a track count.
 func TestProcessAlbumWavPackCarriesTags(t *testing.T) {
+	t.Parallel()
 	c := newOfflineClient(t)
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -205,6 +208,7 @@ func TestProcessAlbumWavPackCarriesTags(t *testing.T) {
 // A source whose only metadata is a chapter set carries nothing into an APEv2
 // output; the warning must say so instead of claiming a carry with losses.
 func TestProcessChaptersOnlyToWavPackSaysNoCarry(t *testing.T) {
+	t.Parallel()
 	c := newOfflineClient(t)
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -295,6 +299,7 @@ func appendAPEv2(t *testing.T, path string, items [][2]string) {
 // becomes a transfer item, so the carry warning relays the source's own read
 // warning instead: the value left behind is reported, not silent.
 func TestProcessWavPackCarryReportsUnprojectableKeys(t *testing.T) {
+	t.Parallel()
 	c := newOfflineClient(t)
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -396,6 +401,7 @@ func TestSourceCodecClassParity(t *testing.T) {
 // to a lossy encode; the promotion now warns, since nothing in the request
 // said quality would be lost.
 func TestProcessWarnsImplicitLossyPromotion(t *testing.T) {
+	t.Parallel()
 	c := newOfflineClient(t)
 	ctx := context.Background()
 	dir := t.TempDir()

@@ -69,6 +69,7 @@ func TestCoverPictureFrameIsByteIdentical(t *testing.T) {
 // WaxLabel refused the whole edit, so an .m4a lost its tags with its cover.
 // Each rung's plain JPEG gives it both, squared.
 func TestDoEmbedTagsAnM4AFromAWEBLadder(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	art := mediatest.JPEGBytes(mediatest.ArtTrackCover(1280, 720, 720, color.RGBA{A: 255}), 90)
 	rungs := webLadder(testVideoID, true)
@@ -150,6 +151,7 @@ func TestDoEmbedSquaresWithoutWarning(t *testing.T) {
 // post-pass that a mux-time special case used to bypass, and the chapters
 // APEv2 cannot hold are reported rather than skipped silently.
 func TestDoEmbedWritesCoverArtIntoWavPack(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	sent := mediatest.JPEGBytes(mediatest.ArtTrackCover(1280, 720, 720, color.RGBA{A: 255}), 90)
 	c, v := coverServer(t, sent)
@@ -192,6 +194,7 @@ func TestDoEmbedWritesCoverArtIntoWavPack(t *testing.T) {
 // with the reason and the name the stream fits, and the file is left as it
 // was.
 func TestDoEmbedRemuxesForThePictureOnlyIntoTheNamedContainer(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	sent := mediatest.PNGBytes(mediatest.SolidCover(320, 180, color.RGBA{B: 200, A: 255}))
 	c, v := coverServer(t, sent)
@@ -357,6 +360,7 @@ func TestDoEmbedRemapsChaptersThroughCut(t *testing.T) {
 // caller names the delivered format from that, since the source's ".webm"
 // would describe a file that no longer exists.
 func TestDoEmbedRemuxesWebMToOggForThePicture(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	sent := mediatest.PNGBytes(mediatest.SolidCover(320, 180, color.RGBA{B: 200, A: 255}))
 	c, v := coverServer(t, sent)
@@ -476,6 +480,7 @@ func fractionalMP3(t *testing.T, c *Client, dir string) string {
 // takes the file's length), and a later carry onto a format that stores
 // starts alone has nothing to report.
 func TestDoEmbedEndsTheLastChapterWithTheFile(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	c := newOfflineClient(t)
 	dir := t.TempDir()
@@ -515,6 +520,7 @@ func TestDoEmbedEndsTheLastChapterWithTheFile(t *testing.T) {
 // neither a transcode nor a cut onto a format that stores starts alone
 // reports the list stopped short.
 func TestCarryTagsReadsAWholeSecondLastEndAsTheFilesEnd(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	c := newOfflineClient(t)
 	dir := t.TempDir()
@@ -533,8 +539,8 @@ func TestCarryTagsReadsAWholeSecondLastEndAsTheFilesEnd(t *testing.T) {
 	if _, _, err := plan.Execute(ctx, waxlabel.SaveBack()); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := waxlabel.ParseFile(ctx, mp3); got.Chapters()[1].End != 2*time.Second {
-		t.Fatalf("fixture chapters %+v, want the last closed at 2 s", got.Chapters())
+	if chs := parseOutput(t, mp3).Chapters(); len(chs) != 2 || chs[1].End != 2*time.Second {
+		t.Fatalf("fixture chapters %+v, want the last closed at 2 s", chs)
 	}
 
 	for _, tc := range []struct {

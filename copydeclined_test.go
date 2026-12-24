@@ -54,6 +54,7 @@ func frontTrimmedVorbis(t *testing.T, c *Client, dir string) string {
 // decode, and says why. An explicit copy into Ogg is refused, and Matroska,
 // which states the trim, takes the packets.
 func TestProcessEncodesWhereAKeptCopyDeclines(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -118,6 +119,7 @@ func TestProcessEncodesWhereAKeptCopyDeclines(t *testing.T) {
 // explicit copy is refused naming the cause; a smart cut decodes and says the
 // same; and a lossless format, which loses nothing further, says nothing.
 func TestProcessChainedStreamSaysWhyItEncoded(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -176,6 +178,7 @@ func TestProcessChainedStreamSaysWhyItEncoded(t *testing.T) {
 // later songs play on; a walk can, so the copy is walked first, and every route
 // that can keep the song's packets does. What does not play is counted.
 func TestProcessCopiesARipThatChangesCodec(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -242,6 +245,7 @@ func TestProcessCopiesARipThatChangesCodec(t *testing.T) {
 // The copy is walked first: one nobody named falls back to the encoder and
 // says why, and one named is refused for what the file is.
 func TestProcessEncodesWhereAWalkFindsAnInnerTrim(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -282,6 +286,7 @@ func TestProcessEncodesWhereAWalkFindsAnInnerTrim(t *testing.T) {
 // name it was delivered under and what its probe says, not the input's
 // extension and zeros.
 func TestProcessHandedOverAsItIsReportsTheOutput(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)

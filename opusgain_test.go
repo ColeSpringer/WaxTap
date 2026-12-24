@@ -42,6 +42,7 @@ func opusFixture(t *testing.T, c *Client, dir, name string) string {
 // the packets are copied, the header says the gain, and WaxFlow's decoder
 // applies it, so the delivered measurement reads the normalized loudness.
 func TestNormalizeOpusWritesHeaderGain(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -77,6 +78,7 @@ func TestNormalizeOpusWritesHeaderGain(t *testing.T) {
 // Everything that reshapes samples re-encodes as before: the limiter, an
 // explicit bitrate, and a cut.
 func TestNormalizeOpusReEncodesWhenTheGainCannotRide(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -106,6 +108,7 @@ func TestNormalizeOpusReEncodesWhenTheGainCannotRide(t *testing.T) {
 
 // The head rides in every container that carries one, not only Ogg.
 func TestNormalizeOpusHeaderGainInMatroskaContainers(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -134,6 +137,7 @@ func TestNormalizeOpusHeaderGainInMatroskaContainers(t *testing.T) {
 // which is nothing: the measurement of the source already heard the gain the
 // head states, so the run adds to it rather than replacing it.
 func TestNormalizeOpusAddsToTheSourcesOwnHeaderGain(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -174,6 +178,7 @@ func TestNormalizeOpusAddsToTheSourcesOwnHeaderGain(t *testing.T) {
 // An unmeasurable source derives no gain, so it is delivered as a plain copy
 // with nothing written to the head.
 func TestNormalizeOpusUnmeasurableStaysACopy(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -207,6 +212,7 @@ func TestNormalizeOpusUnmeasurableStaysACopy(t *testing.T) {
 // gain tags are not, since the head now carries a gain they would restate
 // against a loudness that no longer exists.
 func TestNormalizeOpusCarriesOwnAudioTagsButNotTheGains(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -239,6 +245,7 @@ func TestNormalizeOpusCarriesOwnAudioTagsButNotTheGains(t *testing.T) {
 // describe it exactly, so they stay: claiming a header gain would drop them
 // for a file nothing changed.
 func TestNormalizeOpusZeroGainKeepsTheGainTags(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -281,6 +288,7 @@ func TestNormalizeOpusZeroGainKeepsTheGainTags(t *testing.T) {
 // no muxer carries. The gain cannot ride the head, so a cap normalize of one
 // encodes, on its own and in an album, and the output plays every link.
 func TestNormalizeChainedOpusEncodes(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)

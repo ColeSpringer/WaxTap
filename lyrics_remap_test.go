@@ -167,6 +167,7 @@ func TestLyricsDropNote(t *testing.T) {
 // set. A cut moves it the same way: a line whose instant lands in removed
 // audio is dropped, and the rest shift by the audio taken before them.
 func TestProcessRemapsLRCTextThroughACut(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	in := synthSine(t, dir, "in.flac", 6, "flac")
@@ -192,9 +193,8 @@ func TestProcessRemapsLRCTextThroughACut(t *testing.T) {
 		ProcessSpec: ProcessSpec{
 			Output:    ToFile(out),
 			Transcode: &TranscodeSpec{Format: FormatFLAC},
-			// Keeps [0,2s) and [4.5s,6s): line one at 1.0 s is removed with
-			// the first span's tail, line five at 5.5 s survives into the
-			// second, and line four at 4.0 s falls in the removed middle.
+			// Keeps [0,2s) and [4.5s,6s): line one stays, line four goes with
+			// the removed middle, line five shifts back by 2.5 s.
 			Cut: &CutSpec{Ranges: []TimeRange{{Start: 2 * time.Second, End: 4500 * time.Millisecond}}},
 		},
 	})
@@ -235,6 +235,7 @@ func TestProcessRemapsLRCTextThroughACut(t *testing.T) {
 // of them. Reporting nothing dropped is right; leaving the field alone is not,
 // because each timestamp would then point past its own words.
 func TestProcessShiftsLRCTextWhenNothingIsDropped(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	in := synthSine(t, dir, "in.flac", 6, "flac")
@@ -296,6 +297,7 @@ func TestProcessShiftsLRCTextWhenNothingIsDropped(t *testing.T) {
 // and blanks all belong to the user's text. Rebuilding the field from the
 // timed lines alone would delete every one of them.
 func TestProcessKeepsUntimedLRCContentThroughACut(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	in := synthSine(t, dir, "in.flac", 6, "flac")
@@ -357,6 +359,7 @@ func TestProcessKeepsUntimedLRCContentThroughACut(t *testing.T) {
 // it, so rewriting the times while the tag stayed would double-apply it. The
 // sheet is left exactly as it is and the run says so.
 func TestProcessLeavesAnOffsetLRCSheetAloneAndSaysSo(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	in := synthSine(t, dir, "in.flac", 6, "flac")

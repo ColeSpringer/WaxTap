@@ -71,6 +71,7 @@ func joinedChapters(t *testing.T, c *Client, dir string, titles ...string) strin
 // all gave the output three titles. The chapters whose tags go unread are
 // counted and said.
 func TestCarryTagsReadsAJoinedMP3sClosingTag(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -107,6 +108,7 @@ func TestCarryTagsReadsAJoinedMP3sClosingTag(t *testing.T) {
 // an MP3 output included: `mp3gain -u` on that one would undo a change its
 // frames never had.
 func TestCarryTagsLeavesMP3GainsRecordOffAReEncode(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
 	keys := []string{"MP3GAIN_MINMAX", "MP3GAIN_ALBUM_MINMAX", "MP3GAIN_UNDO", "REPLAYGAIN_TRACK_GAIN"}
@@ -153,6 +155,7 @@ func TestCarryTagsLeavesMP3GainsRecordOffAReEncode(t *testing.T) {
 // tag under a statistics name, so a copy into it used to report them put back
 // where the file held none.
 func TestCarryTagsRemuxLeavesAncestorStampsOff(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -231,6 +234,7 @@ func chainedRip(t *testing.T, c *Client, dir string, formats ...TranscodeFormat)
 // link plays, the first one's tags are the file's, and the rest are counted
 // as unread.
 func TestCarryTagsCountsAChainedRipsLaterSongs(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
 	in, _ := chainedRip(t, c, dir, FormatVorbis, FormatVorbis, FormatVorbis)
@@ -320,6 +324,7 @@ func cutTo(t *testing.T, c *Client, in, out string, from, to time.Duration, spec
 // little off the joins change nothing, or, for a clip, the song it is a clip
 // of. The other songs it holds a real part of are the ones whose tags it lacks.
 func TestCutTakesTheTagsOfTheSongItKeeps(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
 	in, _ := chainedRip(t, c, dir, FormatVorbis, FormatVorbis, FormatVorbis) // 2 s each
@@ -358,6 +363,9 @@ func TestCutTakesTheTagsOfTheSongItKeeps(t *testing.T) {
 		out := filepath.Join(dir, "spans.flac")
 		res := cutTo(t, c, in, out, 2000*ms, 4000*ms, ProcessSpec{Transcode: &TranscodeSpec{Format: FormatFLAC},
 			Cut: &CutSpec{Ranges: []TimeRange{{Start: 2800 * ms, End: 3200 * ms}}}})
+		if res.TagCarry == nil {
+			t.Fatalf("TagCarry = nil; warnings = %+v", res.Warnings)
+		}
 		if v, _ := parseOutput(t, out).Get(tag.Title); !slices.Equal(v, []string{"Song B"}) || res.TagCarry.JoinedTags != 0 {
 			t.Errorf("output TITLE = %q, %d streams unread; want Song B, and none", v, res.TagCarry.JoinedTags)
 		}
@@ -369,6 +377,7 @@ func TestCutTakesTheTagsOfTheSongItKeeps(t *testing.T) {
 // longer part of a song. Every song the cut keeps a real part of is counted
 // where the output lacks its tags.
 func TestCutIsTitledByWhatMostOfItIs(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
 	in := recording(t, dir, "rip.ogg", toneFile(t, c, FormatVorbis, ".ogg", 4000, 2, "Song A"), toneFile(t, c, FormatVorbis, ".ogg", 400, 2, "Ident"),
@@ -407,6 +416,7 @@ func TestCutIsTitledByWhatMostOfItIs(t *testing.T) {
 // where the songs start. One that reaches into another song decodes, since no
 // copy carries two songs' headers.
 func TestCutCopiesOneSongOfAChainedRecording(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -486,6 +496,7 @@ func TestCutCopiesOneSongOfAChainedRecording(t *testing.T) {
 // Damage inside a song that a cut copies is told once, at its place in the
 // recording: the song's own file is read behind the walk that found it.
 func TestCutOfADamagedSongTellsItOnce(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
 	in, links := chainedRip(t, c, dir, FormatOpus, FormatOpus)
@@ -509,6 +520,7 @@ func TestCutOfADamagedSongTellsItOnce(t *testing.T) {
 // A station's songs need not share a layout. One copied out of a recording that
 // opens in stereo keeps its own, and nothing was folded to get it there.
 func TestCutCopiesAMonoSongOfAStereoRecording(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -549,6 +561,7 @@ func TestCutCopiesAMonoSongOfAStereoRecording(t *testing.T) {
 // stereo one behind a mono one is folded, which no copy does, and the request
 // that named the fold is told nothing of it. A song with nothing to fold copies.
 func TestCutFoldsAStereoSongOfAMonoRecording(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
 	in := recording(t, dir, "rip.opus", toneFile(t, c, FormatOpus, ".opus", 2000, 1, "Mono"), toneFile(t, c, FormatOpus, ".opus", 2000, 2, "Stereo"))
@@ -588,6 +601,7 @@ func cutModeOf(res *Result) string {
 // A song a station named nothing for has no tags to give: the ones the rip
 // opens with are another song's, whether or not a later one has its own.
 func TestCutOfAnUntaggedSongTakesNoOthersTags(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -646,6 +660,7 @@ func TestCutOfAnUntaggedSongTakesNoOthersTags(t *testing.T) {
 // chapter's title beside the last one's track number. A cut to a chapter reads
 // that one's file, both its tags.
 func TestCarryTagsKeepsOneChaptersTagsWhereTheFileOpensWithATag(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -699,6 +714,7 @@ func TestCarryTagsKeepsOneChaptersTagsWhereTheFileOpensWithATag(t *testing.T) {
 // APEv2 or an ID3v1 one does. A book tagged as a whole, in front or behind, has
 // one tag for all its chapters, and any cut of it carries that.
 func TestCutOfJoinedFilesTakesTheOneItKeeps(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -807,6 +823,7 @@ func TestCutOfJoinedFilesTakesTheOneItKeeps(t *testing.T) {
 // and so is each piece of a split; the first file's own tag went when the book's
 // was put over it, so its piece has the sheet's title or none.
 func TestCutOfABookTaggedOnceItWasJoined(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	c := newOfflineClient(t)
 	part := func(title string) []byte { return toneFile(t, c, FormatMP3, ".mp3", 2000, 2, title) }
@@ -896,6 +913,7 @@ func TestCutOfABookTaggedOnceItWasJoined(t *testing.T) {
 // the book's tag says fills what the file's lacks. The pieces of a split are one
 // album then, under one cover.
 func TestCutOfOneFileKeepsTheBooksFields(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -978,6 +996,7 @@ func TestCutOfOneFileKeepsTheBooksFields(t *testing.T) {
 // That the input ends with the title it opens with does not make the first part's
 // tag the whole's: a cut without that part is numbered from the first it holds.
 func TestCutOfPartsOfOneTitle(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -1012,6 +1031,7 @@ func TestCutOfPartsOfOneTitle(t *testing.T) {
 // performer whole says more than the piece's own tag, and so does the tag of the
 // book a chapter was joined into.
 func TestAWholeNameGoesOverOneCutShort(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -1056,6 +1076,7 @@ func TestAWholeNameGoesOverOneCutShort(t *testing.T) {
 // A chapter tool gives a joined book a tag in front of chapters alone. A cut to a
 // file nobody tagged has those to carry and nothing else.
 func TestCutOfAnUntaggedFileKeepsTheBooksChapters(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -1089,6 +1110,7 @@ func TestCutOfAnUntaggedFileKeepsTheBooksChapters(t *testing.T) {
 // that does not play are not the output's, though the input ends with them, and
 // neither are two files' at once.
 func TestCarryTagsLeavesTheTagsOfWhatDoesNotPlay(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -1157,6 +1179,7 @@ func TestCarryTagsLeavesTheTagsOfWhatDoesNotPlay(t *testing.T) {
 // and then joined hold one each, and a copy of the whole takes none of them for
 // its own.
 func TestCopyOfJoinedFilesKeepsNoOnesLevel(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -1195,6 +1218,7 @@ func TestCopyOfJoinedFilesKeepsNoOnesLevel(t *testing.T) {
 // by one before they were joined end in a tag each, and none of those is the
 // whole's.
 func TestCarryTagsReadsBothTagsOfAJoinedBook(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -1261,6 +1285,7 @@ func TestCarryTagsReadsBothTagsOfAJoinedBook(t *testing.T) {
 // Only audio behind a tag ends what a file's tags are read from. Padding there
 // hides nothing: the tag behind it is the file's.
 func TestCarryTagsReadsATagBehindPadding(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
 	in := toneFixture(t, c, dir, "in.mp3", FormatMP3)
@@ -1277,6 +1302,7 @@ func TestCarryTagsReadsATagBehindPadding(t *testing.T) {
 // A stream whose end no read met, as one behind the length a file's head states
 // is, runs to the end of the file, where its tag lies.
 func TestTagSourceOfAStreamWithNoEndMet(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
 	in := joinedChapters(t, c, dir, "One", "Two")
@@ -1324,6 +1350,7 @@ func TestResultListsEachStreamOnce(t *testing.T) {
 // engine plays such a book whole, this goes with media.Loss.BehindNote
 // (docs/deferred-work.md).
 func TestProcessSaysAJoinedBookDidNotPlayOut(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -1357,6 +1384,7 @@ func TestProcessSaysAJoinedBookDidNotPlayOut(t *testing.T) {
 // A debug line about a carry names the file the tags came from. The output's
 // name is a staging one until it is published.
 func TestTagCarryLogsNameTheInput(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	in := toneFixture(t, newOfflineClient(t), dir, "song.ogg", FormatVorbis)
 	if err := mediatest.TagFile(context.Background(), in, "TITLE", "A Song"); err != nil {
@@ -1510,6 +1538,7 @@ func TestRunsPast(t *testing.T) {
 // A joined file's last chapter ends with that file, whatever the cut keeps
 // behind it.
 func TestCutEndsAJoinedFilesLastChapterWithIt(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
 	in := chapteredFiles(t, c, dir, "One", "Two", "Three")
@@ -1539,6 +1568,7 @@ func TestCutEndsAJoinedFilesLastChapterWithIt(t *testing.T) {
 // sample. A cut that keeps it places them on the output by where the file lies
 // in the input, a little of the one in front kept or not.
 func TestCutPlacesAJoinedFilesOwnChaptersAndLyrics(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
 	in := chapteredFiles(t, c, dir, "One", "Two")
@@ -1605,6 +1635,7 @@ func stripInfoFrame(t *testing.T, mp3 []byte) []byte {
 // point at a Matroska output WaxTap does not write MP3 into. The copy is
 // walked first, so it is declined for what the file is.
 func TestProcessNamesJoinedMP3sAWalkFinds(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
 	chapter, err := os.ReadFile(toneFixture(t, c, dir, "chapter.mp3", FormatMP3))
@@ -1616,7 +1647,7 @@ func TestProcessNamesJoinedMP3sAWalkFinds(t *testing.T) {
 		t.Fatal(err)
 	}
 	if src, _ := mustProbeFile(t, c, in).AudioStream(); src.Samples > 0 {
-		t.Logf("the open states %d samples", src.Samples)
+		t.Fatalf("the open states %d samples, so it found the joins itself and nothing here needs the walk", src.Samples)
 	}
 
 	_, err = c.Process(context.Background(), ProcessRequest{Input: in, ProcessSpec: ProcessSpec{
@@ -1662,6 +1693,7 @@ func taggedRip(t *testing.T, c *Client, dir string) string {
 // the sheet names no title the song's own stands, as its artist does where the
 // sheet names the disc's performer alone. The numbers are always the sheet's.
 func TestSplitTagsEachPieceFromItsOwnSong(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -1712,6 +1744,7 @@ func TestSplitTagsEachPieceFromItsOwnSong(t *testing.T) {
 // whole, of a cut, whose neighbors' few milliseconds are listed too, and of a
 // packet copy. An input of one stream lists none.
 func TestResultListsTheJoinedStreams(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -1792,6 +1825,7 @@ func TestResultListsTheJoinedStreams(t *testing.T) {
 // has a piece of several songs, which is tagged from the first and says how many
 // others it lacks the tags of.
 func TestSplitTitlesAPieceOnlyByTheSongItIs(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -1830,6 +1864,7 @@ func TestSplitTitlesAPieceOnlyByTheSongItIs(t *testing.T) {
 // to the track's end counts it, the split's one input-note leads with it, and
 // a sheet that times tracks inside that stream is refused for that.
 func TestSplitSaysARipGoesOnInAStreamThatDoesNotPlay(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -1869,6 +1904,7 @@ func TestSplitSaysARipGoesOnInAStreamThatDoesNotPlay(t *testing.T) {
 // The file is whole, so nothing calls it damaged: the result counts the bytes
 // that did not play and the note says so, for a write and for a measurement.
 func TestProcessCountsAStreamThatDoesNotPlay(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -1910,6 +1946,7 @@ func TestProcessCountsAStreamThatDoesNotPlay(t *testing.T) {
 // Cut ranges timed against the whole recording fall past a track that ends
 // where the file goes on in another codec. The refusal says so.
 func TestProcessCutPastAnUnplayedStreamSaysWhy(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
 	in, _ := chainedRip(t, c, dir, FormatVorbis, FormatOpus)
@@ -1927,6 +1964,7 @@ func TestProcessCutPastAnUnplayedStreamSaysWhy(t *testing.T) {
 // the one input-note, ahead of another track's remark on a file that lacks
 // nothing.
 func TestMeasureAlbumLeadsWithTheTrackThatDoesNotPlayOut(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
 	noted := filepath.Join(dir, "a-noted.opus")
@@ -1954,6 +1992,7 @@ func TestMeasureAlbumLeadsWithTheTrackThatDoesNotPlayOut(t *testing.T) {
 // a decoded one does, and one that removes the end counts none: the engine's
 // packet cut states no such stream, so the count is the measurement's.
 func TestProcessCountsAStreamBehindAPacketCut(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
@@ -1991,6 +2030,7 @@ func TestProcessCountsAStreamBehindAPacketCut(t *testing.T) {
 // A copy of MP3 files joined end to end is refused for what they are: each
 // join holds an encoder's trim that one MP3 header cannot state.
 func TestProcessNamesWhyJoinedMP3sDoNotCopy(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
 	in := joinedChapters(t, c, dir, "One", "Two")
