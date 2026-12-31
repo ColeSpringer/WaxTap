@@ -323,7 +323,8 @@ func newCutCmd() *cobra.Command {
 			"exact, and each interior join moves inward to the packet grid, so under one\n" +
 			"frame of wanted audio goes at each and nothing from a removed span is kept.\n" +
 			"The run reports it as cut-snapped. --cut-mode copy-exact keeps the copy and\n" +
-			"makes each interior tail exact on a .mka, .mkv, or .webm output.",
+			"makes each interior tail exact on a .mka, .mkv, or .webm output. An MP3 is\n" +
+			"copied when the cut keeps one span and re-encoded when it keeps more.",
 		Args: sponsorblockArgs(cobra.RangeArgs(1, 2), true),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			env, err := setup(cmd)

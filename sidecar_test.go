@@ -1661,6 +1661,13 @@ func TestPingSidecar(t *testing.T) {
 			want: SidecarHealth{OK: true, Probe: "tenant", Reason: "ok", AttestationRefusals: 4},
 		},
 		{
+			// A session that answers the probe can still be refusing every video,
+			// which only this count shows.
+			name: "a live session that serves no video", status: 200,
+			body: `{"ok":true,"probe":"tenant","reason":"ok","attest":"integrity","consecutive_launch_failures":0,"consecutive_attestation_refusals":0,"consecutive_player_context_failures":3}`,
+			want: SidecarHealth{OK: true, Probe: "tenant", Reason: "ok", ContextFailures: 3},
+		},
+		{
 			// A live session reports the field as 0, and a count or a wait
 			// below zero is no count and no wait.
 			name: "counts that say nothing", status: 200,

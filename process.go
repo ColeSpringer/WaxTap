@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -239,7 +240,7 @@ func (c *Client) ProbeAudio(ctx context.Context, path string) (AudioProbe, error
 // not into Ogg, which cannot state the trim. And the copy has to hold all the
 // file does, which one of a rip that goes on in a stream of another codec does
 // not (Result.UnplayedBytes). It reads headers, and walks the file where they
-// cannot say: an MP3, a Matroska file, a chained Ogg one.
+// cannot say: an MP3, an ADTS or Matroska file, a chained Ogg one.
 //
 // A caller about to ask for a copy the user did not name, because the file is
 // already in the format they did name, asks this first and leaves the request
@@ -389,7 +390,7 @@ func albumInputWarnings(inputs []string, probes []albumProbe, perTrack []loudnes
 		// The count of what the track lost leads its findings. Only a loss
 		// under the threshold albumShortDecode refuses reaches here.
 		damaged.observe(in, inputDamageNote(loss.Lead(mergeRemarks(p.damage, measured, found))), loss.Counted())
-		noted.observe(in, inputNote(loss.LeadNotes(p.notes)), loss.UnplayedBytes > 0)
+		noted.observe(in, inputNote(loss.LeadNotes(slices.Concat(p.converted, p.notes))), loss.UnplayedBytes > 0)
 	}
 	damaged.warn(em)
 	noted.warn(em)
@@ -567,7 +568,7 @@ func (c *Client) ProcessAlbum(ctx context.Context, tracks []AlbumTrack, target f
 	adjustedRate := 0
 	for i, t := range tracks {
 		probes[i] = probeAudio(ctx, runner, t.Input)
-		n, br, perr := runner.PlanEncode(ctx, t.Input, t.Output, media.Spec{Codec: codec, Bitrate: spec.Bitrate, BitDepth: spec.BitDepth})
+		n, br, perr := runner.PlanEncode(ctx, t.Input, t.Output, media.Spec{Codec: codec, Bitrate: spec.Bitrate, BitDepth: spec.BitDepth}, media.Measured{}, nil)
 		if perr != nil {
 			// Named the way albumTrackError names one, so a single command
 			// cannot report a track two different ways; the index was
@@ -961,7 +962,10 @@ type albumProbe struct {
 	codec    string
 	damage   []string
 	notes    []string
-	empty    bool
+	// converted is what the engine says of streams joined into the track that
+	// play converted to the format it opens in (media.Length.Converted).
+	converted []string
+	empty     bool
 	// duration is the length the container declares and advisory says the
 	// declaration is one a decode is not expected to match (ASF, a Matroska
 	// on its Info Duration). albumShortDecode holds a member to an exact
@@ -985,6 +989,13 @@ func probeAudio(ctx context.Context, r *media.Runner, path string) albumProbe {
 		// not a claim that there is nothing there.
 		p.channels, p.codec, p.empty = a.Channels, a.CodecName, a.Samples == 0
 		p.duration, p.advisory = a.Duration, a.SamplesAdvisory || a.Samples < 0
+	}
+	if pr.MayChangeFormat {
+		// The length its head states may count frames of several lengths as if of
+		// one, so a member is held to what a walk finds.
+		if l, err := r.MeasureLength(ctx, path); err == nil {
+			p.duration, p.advisory, p.settled, p.converted = l.Duration, false, l.Loss, media.Placed(l.Converted, l.Loss.Joined)
+		}
 	}
 	return p
 }

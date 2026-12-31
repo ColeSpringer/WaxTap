@@ -79,7 +79,7 @@ func legacyFloorOf(src, ends *waxlabel.Document, own ownAudio) legacyFloor {
 		return vs
 	}
 	from := map[tag.Key]waxlabel.Family{}
-	ranked := slices.Clone(fams)
+	ranked := id3v1Text(fams)
 	slices.SortStableFunc(ranked, func(a, b waxlabel.FamilyValue) int { return legacyRank(a.Family) - legacyRank(b.Family) })
 	// Totals after the numbers, so each is held to the number it sits beside.
 	for _, totals := range [2]bool{false, true} {
@@ -149,6 +149,33 @@ func legacyFloorOf(src, ends *waxlabel.Document, own ownAudio) legacyFloor {
 	return f
 }
 
+// id3v1Text is fams with an ID3v1 tag's values as its fields spell them, up to
+// the first NUL, since a tagger that reused a longer field may leave the rest of
+// it behind that. A tag with a control byte in one is left out whole: Debian's
+// id3v2 keeps the low byte of each character there, "02B>@" of a Cyrillic name,
+// and nothing tells which of its fields are words. A curly quote or a dash of a
+// Windows code page, which lies past ASCII, is none.
+func id3v1Text(fams []waxlabel.FamilyValue) []waxlabel.FamilyValue {
+	out := slices.Clone(fams)
+	garbled := false
+	for i, f := range out {
+		if f.Family != waxlabel.FamilyID3v1 {
+			continue
+		}
+		out[i].Values = nil
+		for _, v := range f.Values {
+			if v, _, _ = strings.Cut(v, "\x00"); v != "" {
+				out[i].Values = append(out[i].Values, v)
+			}
+			garbled = garbled || strings.ContainsFunc(v, func(r rune) bool { return r < ' ' && !strings.ContainsRune("\t\n\r", r) })
+		}
+	}
+	if garbled {
+		out = slices.DeleteFunc(out, func(f waxlabel.FamilyValue) bool { return f.Family == waxlabel.FamilyID3v1 })
+	}
+	return out
+}
+
 // distinct is vs with each value once, in order.
 func distinct(vs []string) []string {
 	var out []string
@@ -169,9 +196,9 @@ func ownAudioLeftOff(k tag.Key, own ownAudio) bool {
 	}
 	switch own {
 	case ownAudioRestore:
-		return ancestorStamp(k)
+		return k.DescribesContainer()
 	case ownAudioRestoreButGain:
-		return ancestorStamp(k) || gainFamily(k)
+		return k.DescribesContainer() || gainFamily(k)
 	}
 	return true
 }

@@ -16,8 +16,8 @@ stale. Every license and notice text is reproduced verbatim.
 | Component | Version | License |
 |---|---|---|
 | Go runtime and standard library | go 1.26 | BSD-3-Clause |
-| github.com/colespringer/waxflow | v0.0.0-20261224151604-a9e259607574 | MIT (see also THIRD-PARTY-NOTICES.md) |
-| github.com/colespringer/waxlabel | v1.15.0 | MIT |
+| github.com/colespringer/waxflow | v0.0.0-20261231183031-4e2fc00a7e06 | MIT (see also THIRD-PARTY-NOTICES.md) |
+| github.com/colespringer/waxlabel | v1.16.0 | MIT |
 | github.com/dlclark/regexp2/v2 | v2.12.0 | MIT |
 | github.com/dop251/goja | v0.0.0-20261103214539-f5d1d0025744 | MIT / see text / BSD-3-Clause |
 | github.com/go-sourcemap/sourcemap | v2.1.4+incompatible | BSD-2-Clause |
@@ -62,7 +62,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-## github.com/colespringer/waxflow v0.0.0-20261224151604-a9e259607574
+## github.com/colespringer/waxflow v0.0.0-20261231183031-4e2fc00a7e06
 
 License: MIT (LICENSE)
 
@@ -599,7 +599,7 @@ Entries follow this format:
 > Tech 3341/3342; no source was ported.
 ```
 
-## github.com/colespringer/waxlabel v1.15.0
+## github.com/colespringer/waxlabel v1.16.0
 
 License: MIT (LICENSE)
 

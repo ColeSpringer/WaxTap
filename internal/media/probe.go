@@ -67,6 +67,15 @@ type ProbeResult struct {
 	// that has one, a WMA v1/v2 track's frame counts included, and a decode
 	// only for the WMA codecs that count no frames (Pro, Voice, Lossless).
 	LengthClaimed bool
+	// MayChangeFormat says the default track may go on in another format, which
+	// nothing at its head tells: a bare MP3 or ADTS stream, of files of several
+	// sample rates joined end to end or of a station's announcement ahead of what
+	// it plays (container.Track.ChainUnread), or a chained Ogg file, each song with
+	// a head of its own. A length stated beside it is a muxer's count of the
+	// frames, each taken to be as long as the first, so where the format does
+	// change only a walk has the length (Runner.MeasureLength). ffmpeg's muxer
+	// writes such a head on every MP3.
+	MayChangeFormat bool
 }
 
 // ProbeFormat describes the container.
@@ -172,13 +181,14 @@ func (r *Runner) ProbeSource(ctx context.Context, src container.Source, input, h
 	}
 	pr := mapProbe(info, src.Size())
 	pr.LengthClaimed = lengthClaimed(demux, info.Default())
+	pr.MayChangeFormat = info.Default().ChainUnread || info.Default().Chained > 0
 	return pr, nil
 }
 
 // lengthClaimed reports whether a track's length is a claim its headers make
 // rather than a count a read confirmed: the demuxer walks its payload lazily
 // and has not reached the end, or the track states an advisory total, or none
-// at all. It is what ProbeResult.LengthClaimed reports and what openComposed
+// at all. It is what ProbeResult.LengthClaimed reports and what settled
 // tests before planning a bounded span.
 func lengthClaimed(demux container.Demuxer, t container.Track) bool {
 	if w, ok := demux.(container.Walker); ok && !w.Walked() {

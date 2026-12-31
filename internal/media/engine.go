@@ -67,7 +67,7 @@ func NewRunner(cfg RunnerConfig) *Runner {
 		sem = make(chan struct{}, cfg.MaxProcs)
 	}
 	return &Runner{
-		engine: waxflow.New(waxflow.WithLogger(slog.New(demoteImplicitDownmix{log.Handler()}))),
+		engine: waxflow.New(waxflow.WithLogger(slog.New(demoteImplicitDownmix{log.Handler()})), waxflow.WithIndexCache(indexes{})),
 		sem:    sem,
 		log:    log,
 	}

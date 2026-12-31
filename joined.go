@@ -37,8 +37,9 @@ type tagSource struct {
 	path string
 	size int64 // of the file at path
 	// src holds the tags, pictures, chapters and synced lyrics to carry, and
-	// ends the legacy tag blocks that go with them (legacyFloorOf). src is nil
-	// for an input WaxLabel cannot read.
+	// ends the legacy tag blocks that go with them (legacyFloorOf), its own but
+	// for some files joined end to end. src is nil for an input WaxLabel cannot
+	// read.
 	src, ends *waxlabel.Document
 	// cut is the cut as src's own timeline sees it, nil for an uncut output.
 	cut *appliedCut
@@ -122,20 +123,20 @@ func readTags(ctx context.Context, path string, joined []media.JoinedStream, cut
 	}
 	ts := tagSource{path: path, size: fileSize(path), src: file, ends: file, cut: cut, joined: slices.Clone(joined)}
 	if len(joined) == 0 {
-		ts.ends, ts.err = closingTags(ctx, path, file, 0, ts.size)
 		return ts, nil
 	}
-	// part reads one stream, doc nil where it cannot, and the tags it ends with.
-	part := func(i int) (doc, ends *waxlabel.Document, err error) {
-		from, to := joined[i].Offset, joined[i].End
+	// part reads one stream as the file its bytes are, an empty document where it
+	// cannot.
+	part := func(i int) (*waxlabel.Document, error) {
+		to := joined[i].End
 		if to < 0 { // no read met it: the file's last
 			to = ts.size
 		}
-		if doc, err = parsePart(ctx, path, from, to); err != nil {
-			return nil, &waxlabel.Document{}, err
+		doc, err := parsePart(ctx, path, joined[i].Offset, to)
+		if err != nil {
+			return &waxlabel.Document{}, err
 		}
-		ends, err = closingTags(ctx, path, doc, from, to)
-		return doc, ends, err
+		return doc, nil
 	}
 
 	// An Ogg link's tags are always its own. The tag in front of MP3 or ADTS files
@@ -145,8 +146,8 @@ func readTags(ctx context.Context, path string, joined []media.JoinedStream, cut
 	// input repeats it, as a tagger writes both, and the last file's own does not.
 	front, bare, last := speaks(file), ofFrames(file), len(joined)-1
 	repeated := func() bool {
-		doc, ends, err := part(last)
-		return err == nil && endsWithTitleOf(file, ends) && !sameTitle(file, doc)
+		doc, err := part(last)
+		return err == nil && endsWithTitleOf(file, doc) && !sameTitle(file, doc)
 	}
 	ts.several = slices.ContainsFunc(joined, func(s media.JoinedStream) bool { return s.Unread })
 	listed := bare && runsPast(file.Chapters(), joined[0].Duration)
@@ -162,17 +163,17 @@ func readTags(ctx context.Context, path string, joined []media.JoinedStream, cut
 			reads = 0
 		}
 	case !front:
-		if _, ts.ends, ts.err = part(last); ts.several && legacySpeaks(ts.ends) {
+		if ts.ends, ts.err = part(last); ts.several && legacySpeaks(ts.ends) {
 			reads = last
 		}
 	case !ts.several:
-		if playedEnd(ctx, path, file, ts.size) < ts.size {
+		if tagsBetween(file) {
 			ts.ends = &waxlabel.Document{}
 		}
 	case joined[0].Unread:
 		ts.ends = &waxlabel.Document{}
 	default:
-		if _, ts.ends, ts.err = part(0); !whole {
+		if ts.ends, ts.err = part(0); !whole {
 			reads = 0
 		}
 	}
@@ -180,9 +181,10 @@ func readTags(ctx context.Context, path string, joined []media.JoinedStream, cut
 	from, held, own := taggingStream(joined, cut, reads, whole)
 	if from >= 0 {
 		s := joined[from]
-		if ts.src, ts.ends, ts.err = part(from); ts.src == nil {
-			return tagSource{}, ts.err
+		if ts.src, err = part(from); err != nil {
+			return tagSource{}, err
 		}
+		ts.ends, ts.err = ts.src, nil
 		ts.cut, ts.own = cut.on(cutrange.Range{Start: s.Start, End: s.Start + s.Duration}), own
 		ts.book, ts.bookCut, ts.bookTags, ts.bookChapters = file, cut, whole, listed
 	} else {
@@ -316,13 +318,13 @@ func bookFloor(book, doc *waxlabel.Document, floor legacyFloor) legacyFloor {
 }
 
 // parsePart reads the bytes [from, to) of the file at path as a file of its own.
-func parsePart(ctx context.Context, path string, from, to int64, opts ...waxlabel.ParseOption) (*waxlabel.Document, error) {
+func parsePart(ctx context.Context, path string, from, to int64) (*waxlabel.Document, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	return waxlabel.Parse(ctx, io.NewSectionReader(f, from, to-from), opts...)
+	return waxlabel.Parse(ctx, io.NewSectionReader(f, from, to-from))
 }
 
 // ofFrames reports whether doc is of an MP3 or ADTS file: a run of frames and no
@@ -331,51 +333,17 @@ func ofFrames(doc *waxlabel.Document) bool {
 	return doc.Format() == waxlabel.FormatMP3 || doc.Format() == waxlabel.FormatAAC
 }
 
-// closingTags is the document to read a stream's legacy blocks from: doc, the
-// stream's own, which lies at [from, to) of the file at path, or, where audio
-// follows the tags its own ends with, the stream up to there. That audio does
-// not play, and WaxLabel lists the tags behind it beside the stream's. With an
-// error the document is empty.
-func closingTags(ctx context.Context, path string, doc *waxlabel.Document, from, to int64) (*waxlabel.Document, error) {
-	end := playedEnd(ctx, path, doc, to)
-	if end == to {
-		return doc, nil
-	}
-	ends, err := parsePart(ctx, path, from, end, waxlabel.WithUnmeasuredAudio())
-	if err != nil {
-		return &waxlabel.Document{}, err
-	}
-	return ends, nil
-}
-
-// playedEnd is where the first audio behind a tag of doc begins, an MP3 or ADTS
-// stream that ends at to in the file at path, or to where there is none. WaxLabel
-// calls it audio in the stream's own layout and trailing bytes in another, as it
-// does padding, so those are asked whether they hold frames. doc is parsed with
-// its audio measured, which is what finds them.
-func playedEnd(ctx context.Context, path string, doc *waxlabel.Document, to int64) int64 {
-	if !ofFrames(doc) {
-		return to
-	}
-	entries := slices.DeleteFunc(doc.Native().Describe(), func(e waxlabel.NativeEntry) bool { return strings.HasPrefix(e.Kind, " ") }) // a part of the one above it
-	isAudio := func(e waxlabel.NativeEntry) bool { return strings.HasSuffix(e.Kind, " audio") }
-	first := slices.IndexFunc(entries, isAudio)
-	end, at := to, to
-	for i := len(entries) - 1; i > first+1; i-- {
-		next := at
-		at -= int64(entries[i].Size)
-		if isAudio(entries[i]) || entries[i].Kind == "trailing bytes" && holdsFrames(ctx, path, at, next) {
-			end = at
+// tagsBetween reports whether audio follows a legacy tag of doc, the whole of MP3
+// or ADTS files joined end to end. Each such file then ends in a tag of its own,
+// all of which WaxLabel lists as the whole's.
+func tagsBetween(doc *waxlabel.Document) bool {
+	runs := 0
+	for _, e := range doc.Native().Describe() {
+		if strings.HasSuffix(e.Kind, " audio") {
+			runs++
 		}
 	}
-	return end
-}
-
-// holdsFrames reports whether the bytes [from, to) of the file at path are an
-// MP3 or ADTS stream.
-func holdsFrames(ctx context.Context, path string, from, to int64) bool {
-	doc, err := parsePart(ctx, path, from, to, waxlabel.WithUnmeasuredAudio())
-	return err == nil && ofFrames(doc) && !slices.ContainsFunc(doc.Warnings(), func(w waxlabel.Warning) bool { return w.Code == waxlabel.WarnNoAudioFrames })
+	return runs > 1
 }
 
 // speaks reports whether doc's own tags say anything of a recording. Text alone

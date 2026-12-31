@@ -6,33 +6,26 @@ No open requests.
 
 ## WaxFlow
 
-- **A joined MP3 loses what lies behind a file that was cut short.** A
-  chapter book put together with `cat` or `copy /b` from downloads, one of
-  which broke off, plays to the end of the broken chapter's stated length and
-  stops: three 20 s chapters, the second a hundred bytes short or more, are
-  40 s. The byte count in that chapter's Xing or Info frame ends inside the
-  next file, so `mpegframes.Walker.joined` stops there and the frame counts
-  it has added up stand for the whole run. The walk does meet the rest ("the
-  run holds 756 frames past the 1535 the metadata frame declares"), as a
-  remark on a sound file. Files with no such frame play whole, short or not.
-  Wanted: a run that goes on past the last count that named a join is open
-  from there, so every chapter plays and the damage is the broken one's.
+- **A broken-off MP3 joined ahead of one at a lower bit rate ends at its own
+  stated length.** Two chapters put together with `cat`, from sources of
+  different bit rates, the first a download that broke off: 60 s at 192 kb/s cut
+  at 37 s, then 50 s at 64 kb/s, plays 60.0 s of 87.4. The two together are fewer
+  bytes than the first one's Xing or Info frame states, so
+  `mpegframes.Walker.cutShort` takes the file for one stream cut short and that
+  frame's count ends the run, with "133 unparsable bytes skipped" as the only
+  remark. Where the second is of another sample rate as well, all of it is
+  dropped as "trailing bytes". At one bit rate the same pair plays whole. Wanted:
+  frames that go on past the break play, as they do where the bytes run past the
+  stated count.
 
-  *Workaround WaxTap ships:* `input-damage` says that the rest did not play
-  (`Loss.BehindNote` in `internal/media`), known by the last joined stream
-  having no end met. A cut has only the walk's remark.
+  *Workaround WaxTap ships:* none for the lost audio, since the walk lists no
+  joined stream to tell it by. A cut reads the files it keeps as one of their
+  own and meets the same there, so one that begins with a broken-off file is
+  made of the whole file instead (`partOf` in `internal/media/joined.go`), in
+  the format that one opens in. Where the file goes on in another format, the
+  walk puts how short the first one is at the end of the file, so WaxTap tells
+  by the next file's head whose count it is (`counts`, `ranOver`).
 
 ## WaxLabel
 
-- **A predicate for the tags that name a container.** `Key.DescribesOwnAudio`
-  now covers two kinds of value: what describes the file's audio (gains,
-  encoder stamps and settings, mp3gain's record, a FLAC channel mask), and
-  what names the container an earlier copy of it was in (an MP4's brands,
-  handler and vendor, Android's muxer version, a Matroska track's statistics,
-  all as ffmpeg writes them into what it converts). A packet copy keeps the
-  first, since the packets are the same, and has no use for the second.
-  Wanted: an exported predicate for the second kind (`fileStampKeys`'
-  container names and `isTrackStatistic`), so a caller can tell them apart.
-
-  *Workaround WaxTap ships:* `ancestorStamp` in `carrytags.go` lists the
-  names itself.
+No open requests.

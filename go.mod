@@ -7,8 +7,8 @@ go 1.26.0
 retract v3.0.0
 
 require (
-	github.com/colespringer/waxflow v0.0.0-20261224151604-a9e259607574
-	github.com/colespringer/waxlabel v1.15.0
+	github.com/colespringer/waxflow v0.0.0-20261231183031-4e2fc00a7e06
+	github.com/colespringer/waxlabel v1.16.0
 	github.com/dop251/goja v0.0.0-20261103214539-f5d1d0025744
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.10

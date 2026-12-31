@@ -30,10 +30,10 @@ object.
 | `bitrate-adjusted` | the encoder used the nearest bit rate it supports |
 | `cut-snapped` | a packet-level cut moved interior joins to the packet grid |
 | `cut-decoded` | a `smart` cut had to decode a lossy source, a second generation |
-| `copy-decoded` | the source was already in the named format but could not be copied (a chained stream, say), so it was re-encoded, a second lossy generation |
+| `copy-decoded` | the source was already in the named format but could not be copied (a chained stream, or joined files that differ in sample rate, say), so it was re-encoded, a second lossy generation |
 | `gapless-dropped` | a copy into raw ADTS (`.aac`) kept the encoder delay and padding as audio |
 | `input-damage` | the input, or a download, was damaged; the readable audio was delivered, and `--json` counts what is missing as `inputLoss` |
-| `input-note` | the decoder's remarks on an undamaged input; `--json` counts a stream that did not play as `unplayedBytes` |
+| `input-note` | the decoder's remarks on an undamaged input, such as a joined file it converted to the first one's format; `--json` counts a stream that did not play as `unplayedBytes` |
 | `empty-input` | the input's audio track holds no frames |
 | `source-policy-unmatched` | `--source-policy prefer:<codec>` named a codec the video does not offer |
 

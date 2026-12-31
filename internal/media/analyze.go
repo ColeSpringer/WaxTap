@@ -171,7 +171,14 @@ type Length struct {
 	Samples  int64
 	Duration time.Duration
 	Warnings []string
-	Notes    []string
+	// Notes leave out where the files joined into the source begin, which
+	// Loss.Joined lists, and what Converted holds.
+	Notes []string
+	// Converted are the remarks on streams joined in behind the first that are of
+	// another format and play converted to its: the later files of a join of
+	// several sample rates, what a station plays behind its announcement. They are
+	// apart from Notes since a cut converts fewer, or none (Runner.ProbeKept).
+	Converted []string
 	// Loss is what the measurement's walk settled: how far the header
 	// declares past the end of what the file holds, known here for a payload
 	// a probe leaves unwalked, where ProbeResult.Loss is still zero, and, of
@@ -186,41 +193,63 @@ type Length struct {
 	// holding less than it said; see Measured.
 	Counted bool
 
-	joined []container.JoinedStream // Loss.Joined as the engine lists it, for Measured
+	track container.Track // the source's as the engine measured it, for Measured
+	heads []streamHead    // what the heads of the streams it lists say
+	index []byte          // and the index it built (indexed)
 }
 
 // Measured is a source's length as a measurement found it, in the form a cut
 // or a span is held to it: the count, whether it came from decoding the file
-// (Length.Counted), and the streams joined into it, which a span lists its own
-// of from here, since its read may stop short of what tells of them. The zero
-// value means nobody measured. A measurement of no samples is never carried in
-// one: every caller refuses a file that holds no audio before it has a span to
-// hold to it.
+// (Length.Counted), and what else the engine settled of the source, such as the
+// streams joined into it, which a span lists its own of from here, since its
+// read may stop short of what tells of them. The zero value means nobody
+// measured. A measurement of no samples is never carried in one: every caller
+// refuses a file that holds no audio before it has a span to hold to it.
 type Measured struct {
 	Samples int64
 	Counted bool
 
-	joined []container.JoinedStream
+	walked   container.Track // the engine's account of the source, zero for a count stated by hand
+	unplayed int64           // Loss.UnplayedBytes
+	found    []string        // Length.Warnings
+	heads    []streamHead    // Length.heads
+	index    []byte          // Length.index
 }
 
 // Measured is the length as a cut carries it.
 func (l Length) Measured() Measured {
-	return Measured{Samples: l.Samples, Counted: l.Counted, joined: l.joined}
+	return Measured{Samples: l.Samples, Counted: l.Counted, walked: l.track, unplayed: l.Loss.UnplayedBytes,
+		found: l.Warnings, heads: l.heads, index: l.index}
 }
 
 // Joined is the streams joined into the source, each whole, at rate, its sample
 // rate; nil for a source of one stream and for one nobody measured, which is
 // one whose headers count it, as those of a joined file do not.
-func (m Measured) Joined(rate int) []JoinedStream { return joinedStreams(m.joined, rate) }
+func (m Measured) Joined(rate int) []JoinedStream { return joinedStreams(m.walked.Joined, rate) }
 
-// track is the measurement as WaxFlow takes it (waxflow.SliceMeasured): the
-// count, how it was taken and the joined streams, or a track with no length
-// for the zero value, which leaves the source's own declaration alone.
+// track is the measurement as WaxFlow takes it (waxflow.SliceMeasured), or a
+// track with no length for the zero value, which leaves the source's own
+// declaration alone.
 func (m Measured) track() container.Track {
 	if m.Samples <= 0 {
 		return container.Track{Samples: -1}
 	}
-	return container.Track{Samples: m.Samples, SamplesCounted: m.Counted, Joined: m.joined}
+	t := m.walked
+	t.Samples, t.SamplesCounted = m.Samples, m.Counted
+	return t
+}
+
+// over is t, the source's track as its headers have it, with the measurement
+// over it, or t itself for the zero value.
+func (m Measured) over(t container.Track) container.Track {
+	if m.Samples <= 0 {
+		return t
+	}
+	if m.walked.SamplesExact {
+		t = m.walked
+	}
+	t.Samples, t.SamplesExact, t.SamplesAdvisory, t.SamplesCounted = m.Samples, true, false, m.Counted
+	return t
 }
 
 // MeasureLength is the length input really has: the measurement a timeline
@@ -241,15 +270,22 @@ func (r *Runner) MeasureLength(ctx context.Context, input string) (Length, error
 		return Length{}, err
 	}
 	defer closeSrc()
+	return r.measureSource(ctx, src, hintFor(input), input)
+}
+
+// measureSource is MeasureLength of a source already open, input naming the file
+// it is of for an error.
+func (r *Runner) measureSource(ctx context.Context, src container.Source, hint, input string) (Length, error) {
 	if err := r.acquire(ctx); err != nil {
 		return Length{}, err
 	}
 	defer r.release()
-	med, err := format.Open(src, hintFor(input), nil)
+	kept := &indexed{Source: src}
+	med, err := r.engine.OpenStream(kept, hint)
 	if err != nil {
 		return Length{}, classifyInputError(err, input)
 	}
-	defer med.Close()
+	defer func() { _ = med.Close() }()
 	t, err := waxflow.MeasureLength(ctx, med)
 	if err != nil {
 		// A cancellation is not bad input: the context's own error keeps it
@@ -264,14 +300,26 @@ func (r *Runner) MeasureLength(ctx context.Context, input string) (Length, error
 	// on a file that is merely imprecise (a one-frame clean shortfall, an
 	// overrun).
 	info := med.Info()
+	converted, notes := sortNotes(sourceWarnings(info.Notes), len(t.Joined) > 0)
+	_ = med.Close() // which saves the index
+	heads, err := headsOf(ctx, src, hint, t.Joined)
+	if err != nil {
+		return Length{}, err
+	}
+	if len(converted) == 0 { // the engine makes no remark on the links of an Ogg file
+		converted = conversions(t.Joined, heads, formatWords(t.Fmt), func(int) bool { return true })
+	}
 	return Length{
-		Samples:  t.Samples,
-		Duration: trackDuration(t.Samples, t.Fmt.Rate),
-		Warnings: sourceWarnings(info.Warnings),
-		Notes:    sourceWarnings(info.Notes),
-		Loss:     infoLoss(info, t.Fmt.Rate),
-		Counted:  t.SamplesCounted,
-		joined:   t.Joined,
+		Samples:   t.Samples,
+		Duration:  trackDuration(t.Samples, t.Fmt.Rate),
+		Warnings:  sourceWarnings(info.Warnings),
+		Notes:     notes,
+		Converted: converted,
+		Loss:      infoLoss(info, t.Fmt.Rate),
+		Counted:   t.SamplesCounted,
+		track:     t,
+		heads:     heads,
+		index:     kept.index,
 	}, nil
 }
 

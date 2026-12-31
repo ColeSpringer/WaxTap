@@ -732,10 +732,12 @@ func TestExtensionNamesAContainer(t *testing.T) {
 		{"--force on a named format encodes", []string{"transcode", opus, filepath.Join(dir, "j.opus"), "--force"}, "opus", true, ""},
 		{"--format opus --force encodes an opus source", []string{"transcode", opus, filepath.Join(dir, "k.mka"), "--format", "opus", "--force"}, "opus", true, ""},
 		{"an accurate cut on a matching format decodes", []string{"cut", opus, filepath.Join(dir, "m.opus"), "--cut-range", "0-0.5", "--cut-mode", "accurate"}, "opus", true, ""},
-		// A smart cut that could not copy packets says so, whether the
-		// format came from the extension or from --format.
-		{"cut mp3 to mp3 says the cut decoded", []string{"cut", mp3, filepath.Join(dir, "l.mp3"), "--cut-range", "0-0.5"}, "mp3", true, "cut-decoded"},
-		{"cut mp3 --format mp3 is kept, declined, and says so", []string{"cut", mp3, filepath.Join(dir, "n.mp3"), "--cut-range", "0-0.5", "--format", "mp3"}, "mp3", true, "cut-decoded"},
+		// A smart cut copies packets where it can, and one that could not says
+		// so, whether the format came from the extension or from --format.
+		{"cut mp3 to mp3 copies one span", []string{"cut", mp3, filepath.Join(dir, "o.mp3"), "--cut-range", "0-0.5"}, "mp3", false, ""},
+		{"cut mp3 --format mp3 copies one span", []string{"cut", mp3, filepath.Join(dir, "p.mp3"), "--cut-range", "0-0.5", "--format", "mp3"}, "mp3", false, ""},
+		{"cut mp3 to mp3 says two spans decoded", []string{"cut", mp3, filepath.Join(dir, "l.mp3"), "--cut-range", "0.3-0.5"}, "mp3", true, "cut-decoded"},
+		{"cut mp3 --format mp3 to two spans is kept, declined, and says so", []string{"cut", mp3, filepath.Join(dir, "n.mp3"), "--cut-range", "0.3-0.5", "--format", "mp3"}, "mp3", true, "cut-decoded"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

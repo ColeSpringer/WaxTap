@@ -155,7 +155,9 @@ type Result struct {
 	Unchanged bool
 
 	// SourceCodec is the probed input audio codec (for example "opus", "aac"),
-	// so a caller can report the source format without re-probing.
+	// so a caller can report the source format without re-probing. Of a cut of
+	// streams joined into the input, it and SourceChannels are those of the first
+	// it keeps (media.Runner.ProbeKept).
 	SourceCodec string
 	// SourceDuration is the probed input duration, exposed so a caller can reason
 	// about the cut (for example whether SponsorBlock contributed) without
@@ -198,10 +200,14 @@ type Result struct {
 	// stream, and when no output was written.
 	SourceJoined []media.JoinedStream
 	// SourceNotes are the engine's remarks on an input that is not damaged
-	// (media.ProbeResult.Notes): what it did with a well-formed file. The
-	// probe's list is the whole of it: the engine raises every note when it
-	// opens the file, so unlike damage none turns up later in the read.
+	// (media.ProbeResult.Notes): what it did with a well-formed file. They are
+	// the ones it raises when it opens the file and, for a cut, the
+	// measurement's.
 	SourceNotes []string
+	// SourceConverted are its remarks on streams joined into the input that the
+	// output plays converted to the format of the first it holds
+	// (media.Length.Converted, media.Runner.ProbeKept), nil where it holds none.
+	SourceConverted []string
 	// SourceEmpty says the input's audio track decodes to no frames at all: a
 	// container that parses and declares a codec but delivers nothing, whether
 	// it stores nothing or stores only samples its gapless trims discard. It is
@@ -342,9 +348,15 @@ func Run(ctx context.Context, r *media.Runner, input, output string, spec Spec, 
 	// read only what it counted past this (media.Loss.TruncatedPast).
 	short := probe.Loss
 	// source is the length a read of the source delivers, measured only when
-	// the headers merely claim one.
+	// the headers merely claim one, and converted what the measurement says of
+	// streams that play converted to the format the file opens in.
 	var source media.Measured
-	if len(spec.Remove) > 0 && probe.LengthClaimed {
+	var converted []string
+	cutting := len(spec.Remove) > 0
+	audio, _ := probe.AudioStream()
+	// A fold makes an encode of a copy, further down.
+	folding := spec.Downmix > 0 && audio.Channels > spec.Downmix
+	if cutting && probe.LengthClaimed || probe.MayChangeFormat && (transcoding || measure || folding) {
 		// The header's length is a claim (a payload the demuxer walks lazily,
 		// an advisory total, or none), and a cut resolved against it can
 		// declare a span the file does not hold: a truncated MP3 still states
@@ -356,7 +368,13 @@ func Run(ctx context.Context, r *media.Runner, input, output string, spec Spec, 
 		// cost a decode. A download reaches
 		// here for a WebM Opus row, whose Matroska open is lazy and states
 		// the Info Duration; an m4a states an exact count and does not.
-		send(StageAnalyzing)
+		//
+		// A decode of the whole asks it of a stream that may change its format,
+		// whose head can state more than plays (media.ProbeResult.MayChangeFormat):
+		// held to that, a whole file would be told as one that did not read.
+		if cutting {
+			send(StageAnalyzing)
+		}
 		length, lerr := r.MeasureLength(ctx, input)
 		if lerr != nil {
 			return Result{}, lerr
@@ -364,9 +382,13 @@ func Run(ctx context.Context, r *media.Runner, input, output string, spec Spec, 
 		total, source, short = length.Duration, length.Measured(), length.Loss
 		sourceEmpty = length.Samples == 0
 		probe.Warnings = mergeSourceWarnings(probe.Warnings, length.Warnings)
-		// The walk's own remarks arrive here too: a count off by one clean frame
-		// is not damage, and the note is what says the measurement moved.
-		probe.Notes = mergeSourceWarnings(probe.Notes, length.Notes)
+		converted = length.Converted
+		if cutting {
+			// The walk's own remarks arrive here too: a count off by one clean
+			// frame is not damage, and the note is what says the measurement
+			// moved.
+			probe.Notes = mergeSourceWarnings(probe.Notes, length.Notes)
+		}
 	}
 
 	// Resolve the cut against the real duration. A cut is only "effective" when it
@@ -374,7 +396,7 @@ func Run(ctx context.Context, r *media.Runner, input, output string, spec Spec, 
 	// through to a plain transcode (or no-op) so a requested transcode still runs.
 	var keeps []cutrange.Range
 	effectiveCut := false
-	if len(spec.Remove) > 0 {
+	if cutting {
 		if total <= 0 {
 			// Two different facts arrive here as the same zero duration, and
 			// telling a user their empty file has an "unknown duration" sends
@@ -424,18 +446,20 @@ func Run(ctx context.Context, r *media.Runner, input, output string, spec Spec, 
 		res.Keeps = keeps
 		res.Crossfade = spec.Crossfade
 	}
-	srcChannels := 0
-	if audio, ok := probe.AudioStream(); ok {
-		res.SourceCodec = audio.CodecName
-		srcChannels = audio.Channels
+	if effectiveCut {
+		// A cut of files joined end to end comes in the format of the first it
+		// keeps, so that is what a fold, a copy and an encode are decided on.
+		var kerr error
+		if audio, converted, kerr = r.ProbeKept(ctx, input, source, keeps, audio); kerr != nil {
+			return Result{}, kerr
+		}
 	}
-	res.SourceChannels = srcChannels
+	srcChannels := audio.Channels
+	res.SourceCodec, res.SourceChannels = audio.CodecName, srcChannels
 	// Both lists are cloned: the warnings grow below and the notes go out
-	// to the caller, and the probe's backing arrays are its own. A probe's
-	// notes are the ones the engine raises at open; a measurement above has
-	// already merged in the walk's, and only damage is found past there.
+	// to the caller, and the probe's backing arrays are its own.
 	res.SourceWarnings = slices.Clone(probe.Warnings)
-	res.SourceNotes = slices.Clone(probe.Notes)
+	res.SourceNotes, res.SourceConverted = slices.Clone(probe.Notes), media.Placed(converted, short.Joined)
 	res.SourceEmpty = sourceEmpty
 
 	// Reduce the channel count only when the source exceeds the requested target.
@@ -692,7 +716,7 @@ func Run(ctx context.Context, r *media.Runner, input, output string, spec Spec, 
 		// Channels: fold, so the plan describes the encode that will really
 		// run. The AAC family's rate floor is per channel, so a plan taken at
 		// the source width would report a rate the folded encode never uses.
-		n, br, perr := r.PlanEncode(ctx, input, output, media.Spec{Codec: spec.Codec, Bitrate: spec.Bitrate, BitDepth: spec.BitDepth, Channels: fold})
+		n, br, perr := r.PlanEncode(ctx, input, output, media.Spec{Codec: spec.Codec, Bitrate: spec.Bitrate, BitDepth: spec.BitDepth, Channels: fold}, source, res.Keeps)
 		if perr != nil {
 			return Result{}, perr
 		}
@@ -808,7 +832,6 @@ func Run(ctx context.Context, r *media.Runner, input, output string, spec Spec, 
 				RequireCopyFormat:  remux,
 				SpliceTrims:        spec.CutMode == media.ModeCopyExact,
 				Encode:             fallback,
-				MaxChannels:        spec.Downmix,
 				Source:             source,
 			})
 			if err != nil {

@@ -68,6 +68,10 @@ type Result struct {
 	// for an encode, which applies the trim while decoding, and for a copy
 	// into a container that states it.
 	TrimDropped Trim
+	// Converted is the engine's remarks on the streams joined into the source that
+	// a span holds audio of and that play converted to the format of the first
+	// (Length.Converted). Only RenderSpan sets it.
+	Converted []string
 }
 
 // Levels carries WaxFlow's level measurement of one encode as numbers, so the
@@ -162,9 +166,6 @@ func (r *Runner) Transcode(ctx context.Context, input, output string, spec Spec)
 			return Result{}, classifyEngineError(err, input, output)
 		}
 		levels, found, loss = levelsOf(tres), sourceWarnings(tres.InputWarnings), lossOf(tres)
-		if note := loss.BehindNote(); note != "" {
-			found = append([]string{note}, found...)
-		}
 	}
 
 	if err := staged.Commit(); err != nil {
@@ -361,7 +362,7 @@ func copyDeclined(track container.Track, containerName string) error {
 		into = containerName
 	}
 	if track.Chained > 0 {
-		return fmt.Errorf("%w: cannot copy this %s stream unchanged: %s; pass --format to re-encode", waxerr.ErrIncompatibleSpec, name, chainedCause)
+		return fmt.Errorf("%w: cannot copy this %s stream unchanged: %s; pass --format to re-encode", waxerr.ErrIncompatibleSpec, name, chainedCause(track))
 	}
 	if joinedMP3(track) {
 		return fmt.Errorf("%w: cannot copy this %s stream unchanged: %s; pass --format to re-encode", waxerr.ErrIncompatibleSpec, name, joinedCause)
@@ -373,8 +374,25 @@ func copyDeclined(track container.Track, containerName string) error {
 	return fmt.Errorf("%w: cannot copy this %s stream into %s unchanged; pass --format to re-encode", waxerr.ErrIncompatibleSpec, name, into)
 }
 
-// chainedCause is why no copy takes a chained stream, as a clause.
-const chainedCause = "it is a chained stream (a radio recording's links, each with its own headers), which no copy carries"
+// chainedCause is why no copy takes a track with streams chained on behind its
+// first (container.Track.Chained), as a clause.
+func chainedCause(track container.Track) string {
+	if changesFormat(track) {
+		return "it goes on in another format (sample rate or channel count) part way, which no copy carries"
+	}
+	return "it is a chained stream (a radio recording's links, each with its own headers), which no copy carries"
+}
+
+// changesFormat reports a bare MP3 or ADTS stream that goes on in another format
+// than it opens in: files of several joined end to end, or a rip of a station
+// that changed what it sends. Any other chained track is an Ogg file's.
+func changesFormat(track container.Track) bool {
+	switch track.Codec {
+	case codec.MP3, codec.AACLC, codec.HEAAC:
+		return track.Chained > 0
+	}
+	return false
+}
 
 // joinedCause is why no copy takes MP3 files joined end to end, as a clause.
 // Each file's encoder delay and padding sit at its join, where a decoder
@@ -403,17 +421,19 @@ const innerTrimCause = "it trims samples in the middle of the stream, as a Matro
 // Matroska source states its trims on its packets, and a bare MP3 whose first
 // file carries no Xing or Info frame states none of its joins when it is
 // opened. A copy into Matroska carries such a trim, so it is not asked. The
-// streams chained on behind a first Ogg link (container.Track.Chained) are the
-// other: an open sees that the file goes on and not whether what follows plays,
-// so it calls a rip of a station that changed codec chained, and a walk finds
-// one song and nothing behind it, which copies.
+// streams chained on behind a first Ogg link (container.Track.Chained) are
+// another: an open sees that the file goes on and not whether what follows
+// plays, so it calls a rip of a station that changed codec chained, and a walk
+// finds one song and nothing behind it, which copies. A change of format in a
+// bare MP3 or ADTS stream is the last (container.Track.ChainUnread): no head
+// tells of it, and a copy that met one has written all in front of it.
 //
 // A walk reads frame headers, about 10 ms a 10-minute file, or an Ogg file's
 // pages. One that fails leaves the track as opened: the copy reads the file
 // itself and reports what it finds.
 func (r *Runner) settleForCopy(ctx context.Context, demux container.Demuxer, info *format.Info, track container.Track, into string) (container.Track, error) {
 	innerTrims := !waxflow.StatesTrimsPerPacket(into) && (waxflow.StatesTrimsPerPacket(info.Container) || track.Codec == codec.MP3)
-	if track.Chained == 0 && !innerTrims {
+	if track.Chained == 0 && !track.ChainUnread && !innerTrims {
 		return track, nil
 	}
 	walked, walkErr, ctxErr := walkDefault(ctx, demux, info, track)
@@ -439,7 +459,7 @@ func vorbisTrimIntoOgg(track container.Track, containerName string) bool {
 func copyDeclineCause(track container.Track, containerName string) string {
 	switch {
 	case track.Chained > 0:
-		return chainedCause
+		return chainedCause(track)
 	case joinedMP3(track):
 		return joinedCause
 	case track.MidPadding > 0:

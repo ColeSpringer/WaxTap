@@ -2,9 +2,7 @@ package media
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io"
 	"math"
 	"slices"
 	"strings"
@@ -77,10 +75,6 @@ type CutSpec struct {
 	// explicit copy request rather than re-encoding.
 	SpliceTrims bool
 	Encode      Spec
-	// MaxChannels is the width a downmix asked for, 0 for none. The caller found
-	// nothing to fold in the channels the source opens with, and a later link of
-	// a chained one may be wider: a copy of that link is declined.
-	MaxChannels int
 	// Source is the length a read of the source delivers, when the caller
 	// measured it (Runner.MeasureLength) because the headers only claim a
 	// length. The composed timeline holds every span to it, in both directions:
@@ -128,16 +122,16 @@ func decodeReason(s CutSpec) string {
 // CopyDecline says why a cut that would have copied packets decoded instead.
 // Render reports it on CutResult.Declined; NotDeclined means the packets were
 // copied, or no copy was in question (CutSpec.CopyCut false). WaxFlow's
-// declines carry no reason, so the reasons are WaxTap's own: two are decided
-// before any plan is asked for, one by asking for a second plan, and one is
-// what the plan declined without saying.
+// declines carry no reason, so the reasons are WaxTap's own: one is decided
+// before any plan is asked for, one by asking for a second plan, and the rest
+// read off the source and the cut that the plan declined.
 type CopyDecline uint8
 
 const (
 	NotDeclined CopyDecline = iota
-	// DeclinedCodec: the source codec cannot be cut in place at all (MP3's
-	// bit reservoir, FLAC's frame numbering, Vorbis's overlap, ALAC, PCM,
-	// and every codec WaxFlow only decodes); waxflow.Cuttable.
+	// DeclinedCodec: the source codec cannot be cut in place at all (FLAC's
+	// frame numbering, Vorbis's overlap, ALAC, PCM, and every codec WaxFlow
+	// only decodes); waxflow.Cuttable.
 	DeclinedCodec
 	// DeclinedStreamStart: an HE-AAC packet cut must keep the stream start,
 	// and this cut's first span does not.
@@ -153,12 +147,18 @@ const (
 	DeclinedCut
 	// DeclinedChained: the cut keeps more than one link of a chained stream (a
 	// recording of an Icecast stream), and no packet copy carries two links'
-	// headers. A cut that stays in one copies (cutLink).
+	// headers. A cut that stays in one copies (planCut).
 	DeclinedChained
-	// DeclinedFold: the link of a chained stream that the cut keeps has more
-	// channels than the downmix leaves (CutSpec.MaxChannels), which a decode
-	// folds as the request asked.
-	DeclinedFold
+	// DeclinedFormats: the cut keeps more than one of the streams joined into a
+	// bare MP3 or ADTS source, and those from the first to the last of them, one it
+	// leaves out between them included, differ in format.
+	DeclinedFormats
+	// DeclinedJoined: the cut keeps more than one of the MP3 files joined into
+	// the source, whose joins hold trims one MP3 header cannot state.
+	DeclinedJoined
+	// DeclinedSpans: an MP3 packet cut keeps one span, since the frames of a
+	// later one start in the data of frames the cut leaves out.
+	DeclinedSpans
 )
 
 // String spells the decline, for a log line or a test failure that would
@@ -175,38 +175,53 @@ func (d CopyDecline) String() string {
 		return "cut"
 	case DeclinedChained:
 		return "chained"
-	case DeclinedFold:
-		return "fold"
+	case DeclinedFormats:
+		return "formats"
+	case DeclinedJoined:
+		return "joined"
+	case DeclinedSpans:
+		return "spans"
 	default:
 		return "none"
 	}
 }
 
-// copyRefusal explains a declined packet cut to a caller who asked for one by
-// name, in the terms of the reason that applied. Before Render could name the
-// reason, both refusals had to list every reason at once, which read as a
-// catalogue of things that might be wrong with a file rather than as what
-// was.
-func copyRefusal(why CopyDecline) string {
-	switch why {
+// Cause words the decline as a clause: of a cut a caller asked to copy by name,
+// which it refuses, and of one that decoded instead, which it explains. codec
+// is the source's, as a probe names it.
+func (d CopyDecline) Cause(codec string) string {
+	switch d {
 	case DeclinedStreamStart:
 		return "an HE-AAC packet cut must keep the stream start, and this cut's first span does not"
 	case DeclinedContainer:
-		return "raw ADTS (.aac) cannot state the trims this cut needs, so name a container that can, .m4a or .mka"
+		return "raw ADTS (.aac) cannot state the trims this cut needs"
 	case DeclinedCut:
-		return "the packet cut declined this cut's shape: a span must hold a whole packet, spans must not sit too close together, and the packet walk must index the source"
+		return "the packet copy declined this cut's shape (a span must hold a whole packet, spans must not sit too close together, and the packet walk must index the source)"
 	case DeclinedChained:
-		return "it keeps more than one link of a chained stream (a radio recording's songs, each with its own headers), which no copy carries"
-	case DeclinedFold:
-		return "the song it keeps has channels for the downmix to fold, which a copy leaves as they are"
+		return "it keeps more than one link of a chained stream (a radio recording's songs, each with its own headers), which no packet copy carries"
+	case DeclinedFormats:
+		return "it spans joined streams that differ in sample rate or channel count, and no packet copy carries that"
+	case DeclinedJoined:
+		return "it keeps more than one of the MP3 files joined into the input, and a copy cannot state the encoder's trim at each join"
+	case DeclinedSpans:
+		return "an MP3 packet cut keeps one span, and this cut keeps more"
 	default:
-		return fmt.Sprintf("this source codec cannot be cut in place (%s can)", strings.Join(waxflow.CutFormats(), " and "))
+		return fmt.Sprintf("%s packets cannot be cut in place (%s can)", codec, andList(waxflow.CutFormats()))
 	}
 }
 
-// CutFormats names the formats WaxFlow cuts without a decode, for prose in
-// the facade, which never imports the engine.
+// CutFormats names the formats WaxFlow cuts without a decode, wherever the cut
+// starts, by their probe names.
 func CutFormats() []string { return waxflow.CutFormats() }
+
+// andList is names in prose: "opus and aac", "opus, mp3 and aac".
+func andList(names []string) string {
+	if len(names) < 2 {
+		return strings.Join(names, "")
+	}
+	last := len(names) - 1
+	return strings.Join(names[:last], ", ") + " and " + names[last]
+}
 
 // CutResult reports a completed cut.
 type CutResult struct {
@@ -263,12 +278,22 @@ func (r *Runner) Render(ctx context.Context, input, output string, spec CutSpec)
 	}
 	defer closeSrc()
 
-	// The concurrency slot is taken by cutRemux and cutReencode, around the work
-	// that reads or writes audio, rather than here: openComposed may have to
-	// measure the source first, which takes a slot of its own, and a
-	// concurrency-1 Runner held one here would deadlock against itself.
+	// The concurrency slot is taken around the work that reads or writes audio,
+	// rather than here: a measurement takes one of its own, and a concurrency-1
+	// Runner held one here would deadlock against itself.
 	hint := hintFor(input)
 	outExt := hintFor(output)
+	whole, err := r.settled(ctx, src, hint, input, spec.Source)
+	if err != nil {
+		return CutResult{}, err
+	}
+	// A lossless cut-remux applies when the caller wants the source codec kept and
+	// nothing forces a decode (no downmix, gain, or crossfade).
+	tryRemux := spec.CopyCut && spec.Crossfade == 0 && spec.Encode.Channels == 0 && spec.Encode.GainDB == 0
+	in, own, total, err := r.narrowed(ctx, whole, spec.Keeps, spec.Total, joinSlack, tryRemux)
+	if err != nil {
+		return CutResult{}, err
+	}
 
 	staged, err := tempfile.New(output)
 	if err != nil {
@@ -276,9 +301,6 @@ func (r *Runner) Render(ctx context.Context, input, output string, spec CutSpec)
 	}
 	defer staged.Discard()
 
-	// A lossless cut-remux applies when the caller wants the source codec kept and
-	// nothing forces a decode (no downmix, gain, or crossfade).
-	tryRemux := spec.CopyCut && spec.Crossfade == 0 && spec.Encode.Channels == 0 && spec.Encode.GainDB == 0
 	mode := Mode(ModeAccurate)
 	declined := NotDeclined
 	var levels Levels
@@ -287,11 +309,15 @@ func (r *Runner) Render(ctx context.Context, input, output string, spec CutSpec)
 	keeps := spec.Keeps
 	snaps, snapMax := 0, time.Duration(0)
 	if tryRemux {
-		out, rerr := r.cutRemux(ctx, src, hint, outExt, spec, staged)
-		if rerr != nil {
-			return CutResult{}, classifyEngineError(rerr, input, output)
+		cut, why, perr := r.planCut(in, outExt, own, total, spec.SpliceTrims)
+		if perr != nil {
+			return CutResult{}, classifyEngineError(perr, input, output)
 		}
-		if out.done {
+		if why == NotDeclined {
+			out, werr := r.writeCut(ctx, cut, staged)
+			if werr != nil {
+				return CutResult{}, classifyEngineError(werr, input, output)
+			}
 			mode, found, loss = ModeCopy, out.found, out.loss
 			if spec.SpliceTrims {
 				mode = ModeCopyExact
@@ -300,10 +326,17 @@ func (r *Runner) Render(ctx context.Context, input, output string, spec CutSpec)
 		} else {
 			// WaxFlow declined a lossless cut-remux of the source codec (e.g. FLAC),
 			// or of the cut's shape (HE-AAC packet-cuts only from the stream start).
-			declined = out.decline
+			declined = why
+			cause := why.Cause(codecName(in.track.Codec))
+			if spec.SpliceTrims {
+				// copy-exact asked for a packet cut by name, so it fails here
+				// rather than delivering a decode the request ruled out.
+				return CutResult{}, fmt.Errorf("%w: copy-exact needs a packet-level cut, and this one declined: %s; use --cut-mode accurate",
+					waxerr.ErrIncompatibleSpec, cause)
+			}
 			if spec.requireCopy() {
-				return CutResult{}, fmt.Errorf("%w: cannot losslessly copy-cut this cut: %s; drop %s to re-encode, which stays lossless for a lossless source",
-					waxerr.ErrIncompatibleSpec, copyRefusal(declined), spec.copyFlags())
+				return CutResult{}, fmt.Errorf("%w: cannot losslessly copy-cut this cut: %s; %sdrop %s to re-encode, which stays lossless for a lossless source",
+					waxerr.ErrIncompatibleSpec, cause, copyRemedy(why), spec.copyFlags())
 			}
 			// Fall through to a re-encode, which stays lossless for a lossless
 			// source. A copy spec whose source has no same-family encoder (WMA,
@@ -312,7 +345,7 @@ func (r *Runner) Render(ctx context.Context, input, output string, spec CutSpec)
 			if spec.Encode.Codec == CodecCopy {
 				return CutResult{}, fmt.Errorf("%w: this source codec cannot be packet-cut and has no same-family encoder; pass an explicit format (e.g. flac) to render the cut", waxerr.ErrIncompatibleSpec)
 			}
-			if levels, found, loss, err = r.cutReencode(ctx, input, src, hint, outExt, spec, staged); err != nil {
+			if levels, found, loss, err = r.cutReencode(ctx, in, outExt, own, total, spec, staged); err != nil {
 				return CutResult{}, classifyEngineError(err, input, output)
 			}
 		}
@@ -327,10 +360,11 @@ func (r *Runner) Render(ctx context.Context, input, output string, spec CutSpec)
 			return CutResult{}, fmt.Errorf("%w: this cut needs a decode (%s), which %s forbids",
 				waxerr.ErrIncompatibleSpec, decodeReason(spec), spec.copyFlags())
 		}
-		if levels, found, loss, err = r.cutReencode(ctx, input, src, hint, outExt, spec, staged); err != nil {
+		if levels, found, loss, err = r.cutReencode(ctx, in, outExt, own, total, spec, staged); err != nil {
 			return CutResult{}, classifyEngineError(err, input, output)
 		}
 	}
+	found = sourceWarnings(slices.Concat(whole.found, found))
 
 	if err := staged.Commit(); err != nil {
 		return CutResult{}, err
@@ -350,219 +384,192 @@ func (r *Runner) Render(ctx context.Context, input, output string, spec CutSpec)
 	}, nil
 }
 
-// remuxOutcome is what a packet copy delivered: done false means WaxFlow
-// declined and the caller re-encodes.
-type remuxOutcome struct {
-	done    bool
-	decline CopyDecline      // why, when done is false
-	keeps   []cutrange.Range // landed, on the source timeline
+// settled is src settled for a cut. A source whose headers only claim a length
+// and that the caller did not measure is measured here, so that no span is ever
+// planned against a number nothing confirmed. The walk behind it also places the
+// trims inside the source and finds the streams joined into it, without which a
+// packet cut would meet a refusal part way instead of declining.
+func (r *Runner) settled(ctx context.Context, src container.Source, hint, input string, source Measured) (settledSource, error) {
+	if err := r.acquire(ctx); err != nil {
+		return settledSource{}, err
+	}
+	demux, info, err := format.OpenDemuxer(src, hint, nil)
+	r.release() // which the measurement below takes for itself
+	if err != nil {
+		return settledSource{}, fmt.Errorf("%w: %v", waxerr.ErrUnsupportedInput, err)
+	}
+	var found []string
+	if source.Samples <= 0 && lengthClaimed(demux, info.Default()) {
+		length, err := r.measureSource(ctx, src, hint, input)
+		if err != nil {
+			return settledSource{}, err
+		}
+		if length.Samples == 0 {
+			// Measured, and empty. Planning on would fall back to the header's
+			// claim, the one span shape WaxFlow reports as a blind request
+			// rather than as the file it is.
+			return settledSource{}, fmt.Errorf("%w: the input holds no audio frames, so there is nothing to cut", waxerr.ErrUnsupportedInput)
+		}
+		source, found = length.Measured(), length.Warnings
+	}
+	s := source.of(src, hint, input)
+	s.track, s.found = source.over(info.Default()), found
+	s.grid = r.gridOnce(ctx, s.src, hint)
+	return s, nil
+}
+
+// packetCut is a packet-level cut that WaxFlow planned, for writeCut.
+type packetCut struct {
+	settledSource
+	opts  waxflow.TranscodeOptions
+	keeps []cutrange.Range
+	spans []waxflow.Span
+	plan  *waxflow.CutPlan
+	toEnd bool // the last span runs to the end of the source
+}
+
+// planCut asks WaxFlow for the packet-level cut of in, narrowed to what the cut is
+// made of, to keeps, into the container outExt names. A cut it declines comes back as
+// why, for the caller to re-encode or refuse.
+//
+// The cheap answers come first: a codec no cut could ever serve declines ahead of
+// the grid's read of every packet.
+func (r *Runner) planCut(in settledSource, outExt string, keeps []cutrange.Range, total time.Duration, spliceTrims bool) (cut packetCut, why CopyDecline, err error) {
+	track := in.track
+	outFormat, ok := codecToFormat(track.Codec)
+	if !ok || !waxflow.Cuttable(track) {
+		return packetCut{}, DeclinedCodec, nil
+	}
+	spans := toSpans(keeps, total, track.Fmt.Rate)
+	if p := in.part; p != nil {
+		for i, sp := range spans {
+			if sp.To > p.samples || sp.To == waxflow.ToEnd && p.samples < track.Samples {
+				spans[i].To = p.samples
+			}
+		}
+	}
+	opts := waxflow.TranscodeOptions{Format: outFormat, Container: containerFor(outFormat, outExt), SpliceTrims: spliceTrims}
+	plan, err := r.engine.PlanCut(track, opts, spans, in.grid)
+	if err != nil {
+		return packetCut{}, NotDeclined, err
+	}
+	if plan != nil {
+		return packetCut{settledSource: in, opts: opts, keeps: keeps, spans: spans, plan: plan, toEnd: keeps[len(keeps)-1].End >= total}, NotDeclined, nil
+	}
+	// The reason classifies WaxFlow's answer rather than pre-empting it, so a
+	// rule it later lifts costs a generation here for nothing: the plan it would
+	// return is taken, and only a decline is explained.
+	switch {
+	// Declined into every container: the spans are not one stream's.
+	case changesFormat(track):
+		return packetCut{}, DeclinedFormats, nil
+	case track.Chained > 0:
+		return packetCut{}, DeclinedChained, nil
+	case joinedMP3(track):
+		return packetCut{}, DeclinedJoined, nil
+	case track.Codec == codec.MP3 && len(spans) > 1:
+		return packetCut{}, DeclinedSpans, nil
+	case track.Codec == codec.HEAAC && spans[0].From > 0:
+		// The one rule WaxFlow states in a Debug log and nowhere a caller can
+		// read: an HE-AAC packet cut must keep the stream start. Ahead of the
+		// container arm because it declines into every container, so a re-plan
+		// would only confirm it.
+		return packetCut{}, DeclinedStreamStart, nil
+	case containerDropsTrims(opts.Container):
+		// PlanCut is arithmetic and table lookups past the grid, which is read at
+		// most once, so asking again for the flat MP4 muxer costs no more than the
+		// re-encode this decline leads to already reads, and an answer there proves
+		// it was the destination that declined: raw ADTS states no trims, and a cut
+		// synthesizes them. The same container the copy's gapless trim is dropped
+		// into, for the same reason.
+		opts.Container = ContainerProgressive
+		switch p, err := r.engine.PlanCut(track, opts, spans, in.grid); {
+		case err != nil:
+			return packetCut{}, NotDeclined, err
+		case p != nil:
+			return packetCut{}, DeclinedContainer, nil
+		}
+	}
+	return packetCut{}, DeclinedCut, nil
+}
+
+// gridOnce is src's packet grid as PlanCut asks for it: a read of every packet,
+// taken at the first asking and kept. PlanCut asks only once the track, options
+// and spans allow a copy, so a cut it declines on those alone never pays it. It
+// returns the grid's error unchanged, so one that stopped with ctx comes back as
+// the cancellation, and any other as the file it could not read.
+func (r *Runner) gridOnce(ctx context.Context, src container.Source, hint string) func() (int, error) {
+	var (
+		n   int
+		err error
+		ran bool
+	)
+	return func() (int, error) {
+		if ran {
+			return n, err
+		}
+		ran = true
+		if err = r.acquire(ctx); err != nil {
+			return 0, err
+		}
+		defer r.release()
+		if n, err = r.engine.PacketGrid(ctx, src, hint); err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				err = ctxErr
+			} else {
+				err = fmt.Errorf("%w: %v", waxerr.ErrUnsupportedInput, err)
+			}
+		}
+		return n, err
+	}
+}
+
+// cutOutcome is what a packet cut delivered.
+type cutOutcome struct {
+	keeps   []cutrange.Range // landed, on the file's timeline
 	snaps   int
 	snapMax time.Duration
-	found   []string // input damage the packet walk found
+	found   []string // input damage the copy's read found
 	loss    Loss     // what the copied spans lost (CutResult.Loss)
 }
 
-// cutRemux performs the lossless packet-level cut-remux. It reports done=false
-// (and no error) when WaxFlow declines the copy, with the reason on the
-// outcome, so the caller re-encodes instead, the spans the copy really landed
-// on, and the damage the packet walk found when it ran.
-//
-// The cheap answers come first. Opening the demuxer settles the codec, and a
-// codec no cut could ever serve declines there rather than after PacketGrid's
-// read of every packet and the frame-index walk behind it. A Source is a
-// positional reader, so a second open costs nothing and neither open disturbs
-// the other.
-func (r *Runner) cutRemux(ctx context.Context, src container.Source, hint, outExt string, spec CutSpec, dst *tempfile.File) (remuxOutcome, error) {
+// writeCut moves the packets of a cut that planCut planned to dst, and tells what
+// it did on the timeline and at the bytes of the file.
+func (r *Runner) writeCut(ctx context.Context, c packetCut, dst *tempfile.File) (cutOutcome, error) {
 	if err := r.acquire(ctx); err != nil {
-		return remuxOutcome{}, err
+		return cutOutcome{}, err
 	}
 	defer r.release()
-	return r.cutPackets(ctx, src, hint, outExt, spec, dst)
-}
-
-// cutPackets is cutRemux under the slot it holds.
-func (r *Runner) cutPackets(ctx context.Context, src container.Source, hint, outExt string, spec CutSpec, dst *tempfile.File) (remuxOutcome, error) {
-	keeps, total := spec.Keeps, spec.Total
-	demux, info, err := format.OpenDemuxer(src, hint, nil)
+	tres, err := r.engine.CutStream(ctx, c.src, c.hint, dst, c.opts, c.spans, c.plan.Grid, c.plan.Source)
 	if err != nil {
-		return remuxOutcome{}, fmt.Errorf("%w: %v", waxerr.ErrUnsupportedInput, err)
+		return cutOutcome{}, err
 	}
-	track := info.Default()
-	outFormat, ok := codecToFormat(track.Codec)
-	if !ok {
-		return r.declineCopy(spec, DeclinedCodec) // unknown codec: let the re-encode path handle it
+	out := cutOutcome{found: sourceWarnings(tres.InputWarnings), loss: lossOf(tres)}
+	out.keeps, out.snaps, out.snapMax = landedKeeps(c.keeps, c.spans, c.plan.Landed, c.track.Fmt.Rate)
+	// The read may stop short of what the walk found the file to go on with.
+	out.loss.UnplayedBytes = 0
+	if c.toEnd {
+		out.loss.UnplayedBytes = c.source.unplayed
 	}
-	if !waxflow.Cuttable(track) {
-		// The fast negative, on the codec alone: an MP3, FLAC, or Vorbis
-		// source pays neither the packet read nor the walk to learn what this
-		// answers for free.
-		return r.declineCopy(spec, DeclinedCodec)
-	}
-	// Walk a lazily walked demuxer before planning, now that the codec is one
-	// this path can copy. validateCutSpans bounds every span by track.Samples
-	// whether or not it is advisory, which a Matroska open now states only as
-	// the Info Duration, and PlanCut places inner trims from the MidTrims a walk
-	// recorded. An unwalked track has neither, so the copy plan would meet a
-	// mid-stream refusal instead of declining. The cost is a frame-index pass.
-	//
-	// A walk that fails declines rather than failing the cut: the re-encode
-	// fallback reads the file itself and reports what it finds, which is a
-	// better answer for a damaged source than refusing the copy outright.
-	walked, walkErr, ctxErr := walkDefault(ctx, demux, info, track)
-	if ctxErr != nil {
-		return remuxOutcome{}, ctxErr
-	}
-	if walkErr != nil {
-		r.log.DebugContext(ctx, "the packet walk failed; re-encoding the cut instead of copying it", "err", walkErr)
-		return r.declineCopy(spec, DeclinedCut)
-	}
-	track = walked
-	if spec.MaxChannels > 0 && track.Fmt.Channels > spec.MaxChannels {
-		return r.declineCopy(spec, DeclinedFold)
-	}
-	if track.Chained > 0 {
-		if link, ok := linkHolding(joinedStreams(container.JoinedOf(demux), track.Fmt.Rate), keeps); ok {
-			return r.cutLink(ctx, src, demux, link, hint, outExt, spec, dst)
+	if p := c.part; p != nil {
+		out.found, out.loss.TruncatedSamples = p.damage(out.found), p.truncated(out.loss.TruncatedSamples)
+		for i, k := range out.keeps {
+			out.keeps[i] = cutrange.Range{Start: k.Start + p.start, End: k.End + p.start}
 		}
-	}
-	spans := toSpans(keeps, total, track.Fmt.Rate)
-	opts := waxflow.TranscodeOptions{Format: outFormat, Container: containerFor(outFormat, outExt), SpliceTrims: spec.SpliceTrims}
-
-	// The grid is a read of every packet. PlanCut asks for it only once the
-	// track, options and spans allow a copy, so a cut it declines on those
-	// alone never pays the read; the memo keeps the decline's re-plan below
-	// from reading twice. PlanCut returns the grid's error unchanged, and one
-	// that stopped with ctx is a cancellation, not a file the engine could
-	// not read.
-	var (
-		gridN   int
-		gridErr error
-		gridRan bool
-	)
-	grid := func() (int, error) {
-		if !gridRan {
-			gridRan = true
-			gridN, gridErr = r.engine.PacketGrid(ctx, src, hint)
-		}
-		return gridN, gridErr
-	}
-	plan, err := r.engine.PlanCut(track, opts, spans, grid)
-	if err != nil {
-		if gridErr != nil && errors.Is(err, gridErr) {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return remuxOutcome{}, ctxErr
-			}
-			return remuxOutcome{}, fmt.Errorf("%w: %v", waxerr.ErrUnsupportedInput, err)
-		}
-		return remuxOutcome{}, err
-	}
-	if plan == nil {
-		// The reason classifies WaxFlow's answer rather than pre-empting it,
-		// so a rule it later lifts costs a generation here for nothing: the
-		// plan it would return is taken, and only a decline is explained.
-		why := DeclinedCut
-		switch {
-		case track.Chained > 0:
-			// Declined into every container: the spans are not one link's.
-			why = DeclinedChained
-		case track.Codec == codec.HEAAC && spans[0].From > 0:
-			// The one rule WaxFlow states in a Debug log and nowhere a
-			// caller can read: an HE-AAC packet cut must keep the stream
-			// start. Ahead of the container arm because it declines into
-			// every container, so a re-plan would only confirm it.
-			why = DeclinedStreamStart
-		case containerDropsTrims(opts.Container):
-			// PlanCut is arithmetic and table lookups past the grid, which
-			// the memo reads at most once, so asking again for the flat MP4
-			// muxer costs no more than the re-encode this decline leads to
-			// already reads, and an answer there proves it was the
-			// destination that declined: raw ADTS states no trims, and a cut
-			// synthesizes them. The same container the copy's gapless trim
-			// is dropped into, for the same reason.
-			again := opts
-			again.Container = ContainerProgressive
-			if p, perr := r.engine.PlanCut(track, again, spans, grid); perr == nil && p != nil {
-				why = DeclinedContainer
-			}
-		}
-		return r.declineCopy(spec, why) // declined: fall back to a re-encode
-	}
-	cutTrack, landedSpans, err := waxflow.CutTrack(track, opts, spans, plan.Grid)
-	if err != nil {
-		return remuxOutcome{}, err
-	}
-	cutDemux, err := waxflow.Cut(demux, track, opts, spans, plan.Grid)
-	if err != nil {
-		return remuxOutcome{}, err
-	}
-	// NB: pass CutTrack's track, not plan.Track.
-	tres, err := r.engine.RemuxDemuxer(ctx, cutDemux, cutTrack, dst, opts)
-	if err != nil {
-		return remuxOutcome{}, err
-	}
-	landed, snaps, snapMax := landedKeeps(keeps, spans, landedSpans, track.Fmt.Rate)
-	return remuxOutcome{done: true, keeps: landed, snaps: snaps, snapMax: snapMax, found: sourceWarnings(tres.InputWarnings), loss: lossOf(tres)}, nil
-}
-
-// linkHolding is the one stream of streams that keeps hold any audio of. A cut
-// point is taken to a millisecond, which is how finely a caller may have read
-// where a stream starts: less than that of a neighbor is not kept audio.
-func linkHolding(streams []JoinedStream, keeps []cutrange.Range) (link JoinedStream, ok bool) {
-	const slack = time.Millisecond
-	i := slices.IndexFunc(streams, func(s JoinedStream) bool {
-		return !slices.ContainsFunc(keeps, func(k cutrange.Range) bool {
-			end := s.Start + s.Duration
-			return k.Start < s.Start-slack || k.End > end+slack || k.End <= s.Start || k.Start >= end
-		})
-	})
-	if i < 0 {
-		return JoinedStream{}, false
-	}
-	return streams[i], true
-}
-
-// cutLink is cutPackets for a cut that keeps audio of link alone, one of the
-// links of the chained stream demux reads whole. No copy carries the headers of
-// two, but one link's bytes are a file of its own, so the cut is made of that
-// file and reported on the source's timeline.
-func (r *Runner) cutLink(ctx context.Context, src container.Source, demux container.Demuxer, link JoinedStream, hint, outExt string, spec CutSpec, dst *tempfile.File) (remuxOutcome, error) {
-	toEnd := spec.Keeps[len(spec.Keeps)-1].End >= spec.Total
-	keeps := make([]cutrange.Range, len(spec.Keeps))
-	for i, k := range spec.Keeps {
-		keeps[i] = cutrange.Range{Start: max(k.Start-link.Start, 0), End: min(k.End-link.Start, link.Duration)}
-	}
-	spec.Keeps, spec.Total = keeps, link.Duration
-	out, err := r.cutPackets(ctx, io.NewSectionReader(src, link.Offset, link.End-link.Offset), hint, outExt, spec, dst)
-	if err != nil || !out.done {
-		return out, err
-	}
-	at := time.Duration(0)
-	for i, k := range out.keeps {
-		kept := link
-		kept.Start, kept.Duration = at, k.Duration()
-		out.loss.Joined = append(out.loss.Joined, kept)
-		at += k.Duration()
-		out.keeps[i] = cutrange.Range{Start: k.Start + link.Start, End: k.End + link.Start}
-	}
-	// The walk of the whole found the link's damage already, at its place in
-	// the file, and what the file goes on with behind its last link.
-	out.found = nil
-	if toEnd {
-		out.loss.UnplayedBytes = container.UnplayedOf(demux)
 	}
 	return out, nil
 }
 
-// declineCopy is the answer when WaxFlow will not packet-cut this cut, with
-// why for the caller to report. A plain copy falls through to the re-encode;
-// copy-exact asked for a packet cut by name, so it fails here rather than
-// delivering a decode the request ruled out.
-func (r *Runner) declineCopy(spec CutSpec, why CopyDecline) (remuxOutcome, error) {
-	if spec.SpliceTrims {
-		return remuxOutcome{}, fmt.Errorf("%w: copy-exact needs a packet-level cut, and this one declined: %s; use --cut-mode accurate",
-			waxerr.ErrIncompatibleSpec, copyRefusal(why))
+// copyRemedy is what else than dropping the copy request gets the cut a caller
+// asked to copy, as the start of the refusal's advice, or "" for nothing.
+func copyRemedy(why CopyDecline) string {
+	switch why {
+	case DeclinedContainer:
+		return "name a container that can, .m4a or .mka, or "
+	case DeclinedChained, DeclinedFormats, DeclinedJoined:
+		return "cut each of them out on its own, or "
 	}
-	return remuxOutcome{decline: why}, nil
+	return ""
 }
 
 // landedKeeps maps the spans a packet cut delivered back onto the time
@@ -632,24 +639,22 @@ func absDiff(a, b int64) int64 {
 	return a - b
 }
 
-// cutReencode renders the cut by decoding: it slices the kept spans, concatenates
+// cutReencode renders the cut by decoding: it slices keeps out of in, concatenates
 // them (with an optional crossfade), and re-encodes with spec.Encode. It reports
 // the encode's level measurement, the damage the read found, and its count of
 // what the kept spans lost alongside; see Result.Levels, Result.InputWarnings
 // and Result.Loss.
-func (r *Runner) cutReencode(ctx context.Context, input string, src container.Source, hint, outExt string, spec CutSpec, dst *tempfile.File) (Levels, []string, Loss, error) {
-	// Composing may measure the source, which takes a slot; the encode below
-	// takes its own once the composition is built.
-	med, err := r.openComposed(ctx, input, src, hint, spec.Keeps, spec.Total, spec.Crossfade, spec.Source)
+func (r *Runner) cutReencode(ctx context.Context, in settledSource, outExt string, keeps []cutrange.Range, total time.Duration, spec CutSpec, dst *tempfile.File) (Levels, []string, Loss, error) {
+	if err := r.acquire(ctx); err != nil {
+		return Levels{}, nil, Loss{}, err
+	}
+	defer r.release()
+	med, err := in.compose(ctx, keeps, total, spec.Crossfade)
 	if err != nil {
 		return Levels{}, nil, Loss{}, err
 	}
 	defer med.Close()
 
-	if err := r.acquire(ctx); err != nil {
-		return Levels{}, nil, Loss{}, err
-	}
-	defer r.release()
 	opts := encodeOptions(spec.Encode)
 	name, _ := codecFormat(spec.Encode.Codec)
 	opts.Container = containerFor(name, outExt)
@@ -660,73 +665,30 @@ func (r *Runner) cutReencode(ctx context.Context, input string, src container.So
 	return levelsOf(tres), sourceWarnings(tres.InputWarnings), lossOf(tres), nil
 }
 
-// openComposed builds the WaxFlow Media for the kept spans: a single Slice for
-// one span, or a Concat of per-span slices (with an optional crossfade) for
-// several. The caller closes the returned Media.
-//
-// It probes the source's rate to convert the time-domain keeps to sample
-// spans. source is the zero value or what a caller's Runner.MeasureLength
-// delivered; see CutSpec.Source. A source whose headers only claim a length and
-// that the caller did not measure is measured here, so no bounded span is ever
-// planned against a number nothing confirmed; input names the file that
-// measurement reads. The measurement takes a concurrency slot, so a caller
-// holding one must not reach here.
+// compose builds the WaxFlow Media for the kept spans of s, which is total long: a
+// single Slice for one span, or a Concat of per-span slices (with an optional
+// crossfade) for several. The caller closes the returned Media.
 //
 // ctx outlives the call: each span seeks to its start on its first read, which
 // can be a walk of the payload (an MP3's frame index, a WMA's frame counts),
 // and a read carries no context of its own, so the span keeps this one to stop
 // that walk with (waxflow.SliceMeasured).
-func (r *Runner) openComposed(ctx context.Context, input string, src container.Source, hint string, keeps []cutrange.Range, total time.Duration, crossfade time.Duration, source Measured) (format.Media, error) {
-	demux, info, err := format.OpenDemuxer(src, hint, nil)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", waxerr.ErrUnsupportedInput, err)
-	}
-	track := info.Default()
-	if source.Samples <= 0 && lengthClaimed(demux, track) {
-		// Nobody measured, and the headers only claim: measure now. The caller
-		// asked for a cut of this file, not for a guess about its length.
-		length, lerr := r.MeasureLength(ctx, input)
-		if lerr != nil {
-			return nil, lerr
-		}
-		if length.Samples == 0 {
-			// Measured, and empty. Planning on would fall back to the header's
-			// claim, the one span shape WaxFlow reports as a blind request
-			// rather than as the file it is.
-			return nil, fmt.Errorf("%w: the input holds no audio frames, so there is nothing to cut", waxerr.ErrUnsupportedInput)
-		}
-		source = length.Measured()
-	}
+func (s settledSource) compose(ctx context.Context, keeps []cutrange.Range, total, crossfade time.Duration) (format.Media, error) {
 	// held is the measurement as every opened media is held to it, so the
 	// span's own up-front check accepts every span the plan holds and an
 	// overrun reports as the damaged file it is rather than as a span built
 	// blind. Unmeasured, it leaves the source's declaration alone.
 	//
-	// bound is what a bounded span is clamped under. The measurement is it,
-	// alone: MeasureLength returns the count the run enforces, already settled
-	// against the declaration (container.SettleLength clamps a capped track to
-	// what its packets hold and takes the raw run for one that only claimed a
-	// length), so re-clamping here could only subtract from an answer that is
-	// already the truth.
-	held := source.track()
-	bound := track.Samples
-	if held.Samples >= 0 {
-		bound = held.Samples
-		track.Samples, track.SamplesAdvisory, track.SamplesExact, track.SamplesCounted = held.Samples, false, true, held.SamplesCounted
-	}
-	// An open-ended final span inherits the track's own claim about its
-	// length, and a Concat refuses one that is advisory (a WMA nobody
-	// measured) or absent altogether (raw ADTS, MP3 in an AIFF-C, both
-	// SamplesAdvisory false with no claim at all), so the open form is used
-	// only where the count is trusted or measured. An open span is held to an
-	// exact length all the same: a source that ends short of it without
-	// reporting damage fails the read rather than delivering a short cut.
-	openEnded := !track.SamplesAdvisory && track.Samples >= 0
-	rate := track.Fmt.Rate
-
+	// A bounded span is clamped under the track's count, which is the
+	// measurement's where there is one: MeasureLength returns the count the run
+	// enforces, already settled against the declaration (container.SettleLength
+	// clamps a capped track to what its packets hold and takes the raw run for
+	// one that only claimed a length), so re-clamping here could only subtract
+	// from an answer that is already the truth.
+	held, track := s.source.track(), s.track
 	if len(keeps) == 1 {
-		from, to := sampleBounds(keeps[0], total, rate, bound, openEnded)
-		med, err := format.Open(src, hint, nil)
+		from, to := s.bounds(keeps[0], total)
+		med, err := s.open()
 		if err != nil {
 			return nil, fmt.Errorf("%w: %v", waxerr.ErrUnsupportedInput, err)
 		}
@@ -735,15 +697,15 @@ func (r *Runner) openComposed(ctx context.Context, input string, src container.S
 
 	members := make([]waxflow.ConcatSource, len(keeps))
 	for i, k := range keeps {
-		from, to := sampleBounds(k, total, rate, bound, openEnded)
+		from, to := s.bounds(k, total)
 		st, err := waxflow.SpanTrack(track, from, to)
 		if err != nil {
 			return nil, err
 		}
 		members[i] = waxflow.ConcatSource{Track: st, Open: func() (format.Media, error) {
-			m, err := format.Open(src, hint, nil)
+			m, err := s.open()
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("%w: %v", waxerr.ErrUnsupportedInput, err)
 			}
 			return waxflow.SliceMeasured(ctx, m, held, from, to)
 		}}
@@ -751,9 +713,29 @@ func (r *Runner) openComposed(ctx context.Context, input string, src container.S
 	// The engine takes a crossfade per seam; a cut fades every one alike.
 	var fades []int64
 	if crossfade > 0 {
-		fades = slices.Repeat([]int64{samplesOf(crossfade, rate)}, len(members)-1)
+		fades = slices.Repeat([]int64{samplesOf(crossfade, track.Fmt.Rate)}, len(members)-1)
 	}
 	return waxflow.Concat(members, waxflow.ConcatOptions{Crossfades: fades})
+}
+
+// bounds is the sample span of k, a kept range of s, which is total long
+// (sampleBounds).
+//
+// An open-ended final span inherits the track's own claim about its length, and
+// a Concat refuses one that is advisory (a WMA nobody measured) or absent
+// altogether (raw ADTS, MP3 in an AIFF-C, both SamplesAdvisory false with no
+// claim at all), so the open form is used only where the count is trusted or
+// measured. An open span is held to an exact length all the same: a source that
+// ends short of it without reporting damage fails the read rather than
+// delivering a short cut.
+//
+// Nor is it used for a part that is longer alone than the file plays of it.
+func (s settledSource) bounds(k cutrange.Range, total time.Duration) (from, to int64) {
+	bound, open := s.track.Samples, !s.track.SamplesAdvisory && s.track.Samples >= 0
+	if s.part != nil {
+		bound, open = s.part.samples, open && s.part.samples == bound
+	}
+	return sampleBounds(k, total, s.track.Fmt.Rate, bound, open)
 }
 
 // OpenComposed opens the cut-composed Media for measurement (loudness), without
@@ -767,7 +749,15 @@ func (r *Runner) OpenComposed(ctx context.Context, input string, keeps []cutrang
 	if err != nil {
 		return nil, nil, err
 	}
-	med, err := r.openComposed(ctx, input, src, hintFor(input), keeps, total, crossfade, source)
+	in, err := r.settled(ctx, src, hintFor(input), input, source)
+	if err == nil {
+		in, keeps, total, err = r.narrowed(ctx, in, keeps, total, joinSlack, false)
+	}
+	if err != nil {
+		_ = closeSrc()
+		return nil, nil, err
+	}
+	med, err := in.compose(ctx, keeps, total, crossfade)
 	if err != nil {
 		_ = closeSrc()
 		return nil, nil, err

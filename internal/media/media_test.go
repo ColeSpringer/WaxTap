@@ -439,7 +439,7 @@ func TestRenderCutFlacFallsBackToReencode(t *testing.T) {
 	}
 }
 
-// A smart cut reports why it decoded: MP3 packets cannot be cut in place,
+// A smart cut reports why it decoded: FLAC packets cannot be cut in place,
 // an HE-AAC packet cut must keep the stream start, raw ADTS cannot state
 // the trims an AAC cut synthesizes. The copy that ran reports nothing.
 func TestRenderCutReportsWhyTheCopyDeclined(t *testing.T) {
@@ -455,11 +455,8 @@ func TestRenderCutReportsWhyTheCopyDeclined(t *testing.T) {
 		}
 		return res
 	}
-	if res := render(encodedFixture(t, dir, CodecMP3), "mp3.mp3", CodecMP3, keeps); res.Mode != ModeAccurate || res.Declined != DeclinedCodec {
-		t.Errorf("mp3: mode %v declined %v, want a decode declined by the codec", res.Mode, res.Declined)
-	}
-	if res := render(encodedFixture(t, dir, CodecFLAC), "flac.flac", CodecFLAC, keeps); res.Declined != DeclinedCodec {
-		t.Errorf("flac: declined %v, want the codec", res.Declined)
+	if res := render(encodedFixture(t, dir, CodecFLAC), "flac.flac", CodecFLAC, keeps); res.Mode != ModeAccurate || res.Declined != DeclinedCodec {
+		t.Errorf("flac: mode %v declined %v, want a decode declined by the codec", res.Mode, res.Declined)
 	}
 	m4a := filepath.Join(dir, "src.m4a") // progressive MP4, whose edit list states the delay a cut carries
 	if _, err := r.Transcode(context.Background(), wavFixture(t, 2, 2), m4a, Spec{Codec: CodecAAC}); err != nil {
@@ -1242,31 +1239,6 @@ func TestRenderRequireCopyHEAACMidStream(t *testing.T) {
 	// cut can decline: the destination was never in question here.
 	if strings.Contains(err.Error(), "ADTS") {
 		t.Errorf("err = %v, want it to name only the reason that applied", err)
-	}
-}
-
-// Each explicit copy request is refused in the terms of the reason that
-// actually applied: the codec for an MP3, the cut's shape for a span holding
-// no whole packet, and copy-exact says the same in its own words.
-func TestRenderRequireCopyNamesTheReason(t *testing.T) {
-	r := NewRunner(RunnerConfig{})
-	dir := t.TempDir()
-	keeps := []cutrange.Range{{Start: 0, End: 500 * time.Millisecond}, {Start: 1200 * time.Millisecond, End: 2 * time.Second}}
-	_, err := r.Render(context.Background(), encodedFixture(t, dir, CodecMP3), filepath.Join(dir, "a.mp3"), CutSpec{
-		Keeps: keeps, Total: 2 * time.Second, CopyCut: true, RequireCopyCutMode: true, Encode: Spec{Codec: CodecMP3}})
-	if !errors.Is(err, waxerr.ErrIncompatibleSpec) {
-		t.Fatalf("err = %v, want ErrIncompatibleSpec", err)
-	}
-	if !strings.Contains(err.Error(), "cannot be cut in place") || strings.Contains(err.Error(), "stream start") {
-		t.Errorf("err = %v, want the codec reason alone", err)
-	}
-	_, err = r.Render(context.Background(), encodedFixture(t, dir, CodecMP3), filepath.Join(dir, "b.mka"), CutSpec{
-		Keeps: keeps, Total: 2 * time.Second, CopyCut: true, SpliceTrims: true, Encode: Spec{Codec: CodecMP3}})
-	if !errors.Is(err, waxerr.ErrIncompatibleSpec) {
-		t.Fatalf("copy-exact err = %v, want ErrIncompatibleSpec", err)
-	}
-	if !strings.Contains(err.Error(), "cannot be cut in place") {
-		t.Errorf("copy-exact err = %v, want the codec reason named", err)
 	}
 }
 
@@ -2064,7 +2036,7 @@ func TestAcquireRefusesACanceledContext(t *testing.T) {
 //
 // Covered for both a single keep spanning the whole (clamped) length and a
 // multi-keep composition whose final span is the one that reaches it. A caller
-// that passes no count no longer gets the refusal either: openComposed measures
+// that passes no count no longer gets the refusal either: OpenComposed measures
 // the file itself rather than plan a bounded span against a number nothing
 // confirmed. What it does not do is trust a count past what the file holds -
 // the last subtest hands one over deliberately, and the overrun reports as the
@@ -2130,7 +2102,7 @@ func TestOpenComposedHoldsSpansToTheMeasure(t *testing.T) {
 	t.Run("two keeps, unmeasured", func(t *testing.T) {
 		// A caller with no count of its own used to get the seam refusal here,
 		// because the final span declared the untrustworthy Xing length to
-		// Concat. openComposed now measures the file first, so the composition
+		// Concat. OpenComposed now measures the file first, so the composition
 		// reads to the real end like the measured cases above.
 		if err := readToEOF(t, multiKeeps, Measured{}); err != nil {
 			t.Fatalf("ReadChunk: %v", err)
@@ -2139,7 +2111,7 @@ func TestOpenComposedHoldsSpansToTheMeasure(t *testing.T) {
 	t.Run("a count past the file is the file's fault", func(t *testing.T) {
 		// A caller that hands over more than the file holds gets the overrun
 		// reported as damage, which is exit 2 with no path error, rather than
-		// as a blind request (CodeInvalidRequest), which openComposed cannot
+		// as a blind request (CodeInvalidRequest), which OpenComposed cannot
 		// produce: every bounded span it plans is over a measured track.
 		err := readToEOF(t, multiKeeps, Measured{Samples: length.Samples * 2})
 		if err == nil {
@@ -2156,7 +2128,7 @@ func TestOpenComposedHoldsSpansToTheMeasure(t *testing.T) {
 
 // TestRenderMeasuresAClaimedLengthAtConcurrencyOne covers a Runner bounded to
 // one concurrent operation cutting a file whose headers only claim a length,
-// with no count from the caller. openComposed measures the source itself there,
+// with no count from the caller. OpenComposed measures the source itself there,
 // and that measurement takes a slot: if Render still held one around the whole
 // call, this would deadlock instead of writing the cut.
 func TestRenderMeasuresAClaimedLengthAtConcurrencyOne(t *testing.T) {
@@ -2207,7 +2179,7 @@ func TestRenderMeasuresAClaimedLengthAtConcurrencyOne(t *testing.T) {
 // sent to Concat as open-ended and refused outright ("timeline member N has
 // no declared length; measure it before planning a timeline") instead of
 // running the bounded math an untruncated file's declared total supports
-// fine. Regression for the openEnded fix in openComposed.
+// fine. Regression for the openEnded fix in OpenComposed.
 func TestOpenComposedNoDeclaredLengthFallsBackToBounded(t *testing.T) {
 	r := NewRunner(RunnerConfig{})
 	dir := t.TempDir()
@@ -2255,7 +2227,7 @@ func TestPlanEncodeFollowsTheEncoder(t *testing.T) {
 		{CodecWAV, "wav", 6},
 		{CodecCopy, "wav", 6},
 	} {
-		got, _, err := r.PlanEncode(context.Background(), in, filepath.Join(t.TempDir(), "out."+tc.ext), Spec{Codec: tc.codec})
+		got, _, err := r.PlanEncode(context.Background(), in, filepath.Join(t.TempDir(), "out."+tc.ext), Spec{Codec: tc.codec}, Measured{}, nil)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.codec, err)
 		}
@@ -2362,7 +2334,7 @@ func TestPlanEncodeCapsEveryCodecAtOneWidth(t *testing.T) {
 			out := filepath.Join(dir, "out"+c.Extension())
 			folds := map[int][]int{}
 			for _, w := range widths {
-				n, _, err := r.PlanEncode(ctx, srcs[w], out, Spec{Codec: c})
+				n, _, err := r.PlanEncode(ctx, srcs[w], out, Spec{Codec: c}, Measured{}, nil)
 				if err != nil {
 					t.Fatalf("plan %d channels: %v", w, err)
 				}
@@ -2384,7 +2356,7 @@ func TestPlanEncodeCapsEveryCodecAtOneWidth(t *testing.T) {
 					if w <= fold {
 						continue
 					}
-					n, _, err := r.PlanEncode(ctx, srcs[w], out, Spec{Codec: c})
+					n, _, err := r.PlanEncode(ctx, srcs[w], out, Spec{Codec: c}, Measured{}, nil)
 					if err != nil || n != fold {
 						t.Errorf("a %d-channel source plans %d (err %v) beside a fold to %d; every source above the fold takes it", w, n, err, fold)
 					}
@@ -2577,7 +2549,7 @@ func TestPlanEncodeReportsTheEncodersRate(t *testing.T) {
 		{"flac carries no rate", CodecFLAC, "flac", 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ch, br, err := r.PlanEncode(ctx, in, filepath.Join(dir, tc.name+"."+tc.ext), Spec{Codec: tc.codec, Bitrate: tc.requested})
+			ch, br, err := r.PlanEncode(ctx, in, filepath.Join(dir, tc.name+"."+tc.ext), Spec{Codec: tc.codec, Bitrate: tc.requested}, Measured{}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2590,7 +2562,7 @@ func TestPlanEncodeReportsTheEncodersRate(t *testing.T) {
 		})
 	}
 
-	if _, _, err := r.PlanEncode(ctx, in, filepath.Join(dir, "floor.opus"), Spec{Codec: CodecOpus, Bitrate: 2000}); !errors.Is(err, waxerr.ErrIncompatibleSpec) {
+	if _, _, err := r.PlanEncode(ctx, in, filepath.Join(dir, "floor.opus"), Spec{Codec: CodecOpus, Bitrate: 2000}, Measured{}, nil); !errors.Is(err, waxerr.ErrIncompatibleSpec) {
 		t.Errorf("PlanEncode at 2000 b/s Opus = %v, want ErrIncompatibleSpec", err)
 	}
 }

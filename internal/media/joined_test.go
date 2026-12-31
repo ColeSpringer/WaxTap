@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/colespringer/waxflow/audio"
 	"github.com/colespringer/waxflow/container"
 
 	"github.com/colespringer/waxtap/v3/internal/cutrange"
@@ -27,28 +28,39 @@ func TestJoinedStreamsKeepTheirJoins(t *testing.T) {
 	}
 }
 
-// A cut is one link's where every span lies in it, a millisecond of slack at
-// either end for a cut point read off a rounded position.
-func TestLinkHolding(t *testing.T) {
+// A cut is made of the streams from the first to the last it holds audio of, with a
+// millisecond of slack at either end for a cut point read off a rounded position,
+// and of the whole where that is all of them.
+func TestStreamsACutHolds(t *testing.T) {
 	const s, ms = time.Second, time.Millisecond
-	links := []JoinedStream{{Duration: 10 * s, End: 1}, {Start: 10 * s, Duration: 10 * s, Offset: 1, End: 2}}
+	// Three of 10 s, at bytes 0, 100 and 200 of 300.
+	m := Measured{Samples: 30000, walked: container.Track{Fmt: audio.Format{Rate: 1000}, Joined: []container.JoinedStream{
+		{Samples: 10000, End: 100}, {Start: 10000, Samples: 10000, Offset: 100, End: 200}, {Start: 20000, Samples: 10000, Offset: 200, End: -1}}}}
+	of := m.of(container.BytesSource(make([]byte, 300)), "", "")
 	keep := func(from, to time.Duration) cutrange.Range { return cutrange.Range{Start: from, End: to} }
 	for _, tc := range []struct {
-		name  string
-		keeps []cutrange.Range
-		link  int // -1 for none
+		name     string
+		keeps    []cutrange.Range
+		slack    time.Duration
+		from, to int64 // 0, 0 for the whole
 	}{
-		{"inside the first", []cutrange.Range{keep(2*s, 3*s)}, 0},
-		{"the whole of the second", []cutrange.Range{keep(10*s, 20*s)}, 1},
-		{"two spans of the second", []cutrange.Range{keep(11*s, 12*s), keep(13*s, 20*s)}, 1},
-		{"off by the slack", []cutrange.Range{keep(10*s-ms, 20*s+ms)}, 1},
-		{"off by more", []cutrange.Range{keep(10*s-2*ms, 20*s)}, -1},
-		{"one span in each", []cutrange.Range{keep(2*s, 3*s), keep(12*s, 13*s)}, -1},
-		{"across the join", []cutrange.Range{keep(9*s, 11*s)}, -1},
+		{"inside the first", []cutrange.Range{keep(2*s, 3*s)}, ms, 0, 100},
+		{"the whole of the second", []cutrange.Range{keep(10*s, 20*s)}, ms, 100, 200},
+		{"two spans of the second", []cutrange.Range{keep(11*s, 12*s), keep(13*s, 20*s)}, ms, 100, 200},
+		{"off by the slack", []cutrange.Range{keep(10*s-ms, 20*s+ms)}, ms, 100, 200},
+		{"off by the slack, exactly", []cutrange.Range{keep(10*s-ms, 20*s)}, 0, 0, 200},
+		{"off by more", []cutrange.Range{keep(10*s-2*ms, 20*s)}, ms, 0, 200},
+		{"the last two", []cutrange.Range{keep(12*s, 30*s)}, ms, 100, 300},
+		{"one span in each of the first two", []cutrange.Range{keep(2*s, 3*s), keep(12*s, 13*s)}, ms, 0, 200},
+		{"all but the second", []cutrange.Range{keep(0, 10*s), keep(20*s, 30*s)}, ms, 0, 0},
+		{"next to nothing", []cutrange.Range{keep(10*s, 10*s+ms)}, ms, 0, 0},
 	} {
-		link, ok := linkHolding(links, tc.keeps)
-		if ok != (tc.link >= 0) || ok && link != links[tc.link] {
-			t.Errorf("%s: %+v, %v; want link %d", tc.name, link, ok, tc.link)
+		_, _, from, to, ok := of.run(tc.keeps, tc.slack)
+		if !ok {
+			from, to = 0, 0
+		}
+		if ok != (tc.to > 0) || from != tc.from || to != tc.to {
+			t.Errorf("%s: bytes %d to %d, %v; want %d to %d", tc.name, from, to, ok, tc.from, tc.to)
 		}
 	}
 }

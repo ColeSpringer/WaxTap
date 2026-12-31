@@ -9,14 +9,11 @@ Tags:
 
 ## Open entries
 
-- `[upstream]` **Chapters behind one that was cut short do not play.** The
-  engine ends a joined MP3 at the lengths its files state, and WaxTap can
-  only say so (`Loss.BehindNote` in `internal/media`; upstream-requests.md,
-  WaxFlow). When the engine plays them, delete the note and its test.
-
-- `[upstream]` **Container stamps are listed by name.** A packet copy puts
-  back the excluded tags that describe the audio and leaves off those that
-  name a container an earlier copy was in (`ancestorStamp` in
-  `carrytags.go`), by a list that repeats WaxLabel's own
-  (upstream-requests.md, WaxLabel). When WaxLabel exports the predicate, call
-  it and delete the list.
+- `[upstream]` **A cut that begins with a broken-off MP3 can come in the wrong
+  format.** Read alone, the files it keeps are one stream cut short, so `partOf`
+  in `internal/media/joined.go` gives them up and the cut is made of the whole
+  file, in the format that one opens in (upstream-requests.md, WaxFlow). When the
+  engine plays past the break, drop that check, and `ranOver` and `counts` with
+  it if the walk then puts the shortfall on the file that broke off.
+  `TestPartBehindABrokenFileIsReadWithTheWhole` and
+  `TestABrokenFileCountsItsOwnLoss` fail when it does.

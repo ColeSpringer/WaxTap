@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"strings"
 
 	wferr "github.com/colespringer/waxflow/waxerr"
 
@@ -14,6 +15,11 @@ import (
 
 // Two packages are named waxerr here: wferr is WaxFlow's error *codes*, waxerr is
 // WaxTap's own sentinels. This file is the translation between them.
+
+// mixedWidthsMark is in WaxFlow's refusal to change the channel count of files
+// joined of several, which has no code of its own. It answers with the count the
+// first has, where a caller who asked for a fold wants the way to one.
+const mixedWidthsMark = "joins streams of different channel counts"
 
 // classifyEngineError maps a WaxFlow failure onto the WaxTap sentinel that gives
 // it the right exit code, and returns err unchanged for anything WaxTap has no
@@ -38,7 +44,7 @@ import (
 // whose length was wrong. CodeMalformedInput is a length the file stated and
 // the run held it to: the damaged file it is, at exit 2 with no PathError.
 // CodeInvalidRequest is a slice built blind, over a track whose length nothing
-// measured. WaxTap builds its slices in openComposed and RenderSpan, both over
+// measured. WaxTap builds its slices in compose and RenderSpan, both over
 // a measured length wherever the headers only claim one, so the blind arm
 // stays in the table because WaxFlow can still raise it and nothing here
 // produces it. CodeInternal is a length MeasureLength counted by decoding this
@@ -73,6 +79,9 @@ func classifyEngineError(err error, input, output string) error {
 	}
 	switch wferr.CodeOf(err) {
 	case wferr.CodeUnsupportedFormat, wferr.CodeInvalidRequest, wferr.CodePayloadTooLarge:
+		if strings.Contains(err.Error(), mixedWidthsMark) {
+			return fmt.Errorf("%w: the streams joined into the input differ in channel count, so no one downmix is right for them all: convert it to a lossless file without --downmix, then downmix that", waxerr.ErrIncompatibleSpec)
+		}
 		return fmt.Errorf("%w: %v", waxerr.ErrIncompatibleSpec, err)
 	case wferr.CodeUnsupportedSource, wferr.CodeMalformedInput:
 		return fmt.Errorf("%w: %v", waxerr.ErrUnsupportedInput, err)

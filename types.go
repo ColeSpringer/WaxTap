@@ -400,8 +400,8 @@ const (
 // TranscodeSpec names the output codec. Format's encoder runs unless the
 // source is already in Format (see Force); an explicit FormatCopy remuxes
 // (container copy, no re-encode) into the destination container; a nil
-// TranscodeSpec keeps the selected source bytes untouched. Split and
-// ProcessAlbum always run the encoder Format names.
+// TranscodeSpec keeps the selected source bytes untouched. ProcessAlbum always
+// runs the encoder Format names, and so does Split for any but FormatCopy.
 type TranscodeSpec struct {
 	// Format is the codec to deliver. A source already in it, as the run
 	// finds it once the file is staged and probed, is kept: a copy into
@@ -1085,7 +1085,10 @@ const (
 	// does; [Result.UnplayedBytes] carries that count. None of it is damage,
 	// which is why it is not [WarnInputDamage]: the file is well formed and
 	// plays, and a listener who wants to know why the output is not quite the
-	// input's shape reads it here. Only local processing raises it.
+	// input's shape reads it here. Files joined into the input that differ from
+	// the first, or from the first a cut keeps, in sample rate or channels play
+	// converted to its format, and Detail names each change and when in the input
+	// it comes. Only local processing raises it.
 	WarnInputNote
 	// WarnCutSnapped reports that a packet-level copy cut moved interior joins
 	// inward to the packet grid, so under one packet of wanted audio is
@@ -1120,20 +1123,21 @@ const (
 	// generation the request never asked for, since a smart cut names no
 	// encode and a named format the source was already in asked for a
 	// copy. The detail names the encoder, the reason (a codec that cannot
-	// be cut in place, an HE-AAC cut past the stream start, a raw ADTS
-	// destination, more than one link of a chained stream kept, or a cut
-	// shape WaxFlow declined), and what would avoid it. A lossless fallback
-	// loses nothing and is not reported; neither is a decode the request named
-	// (an accurate cut, a crossfade).
+	// be cut in place, an HE-AAC cut past the stream start, an MP3 cut that
+	// keeps more than one span, a raw ADTS destination, more than one kept of
+	// joined streams that no copy spans, or a cut shape WaxFlow declined),
+	// and what would avoid it. A lossless fallback loses nothing and is not
+	// reported; neither is a decode the request named (an accurate cut, a
+	// crossfade).
 	WarnCutDecoded
 	// WarnCopyDecoded reports a source already in the format the request
 	// named, which is delivered as a copy (or, for an Opus source under a
 	// cap normalize, given the gain in its header), whose copy the engine
 	// declined, so the named lossy encoder ran on it: a second generation
 	// the request did not ask for. The detail names the cause where WaxTap
-	// can (a chained stream, a Vorbis front trim into Ogg). A lossless
-	// output loses nothing and is not reported, and neither is a cut
-	// (WarnCutDecoded).
+	// can (a chained stream, joined files that differ in format, a Vorbis
+	// front trim into Ogg). A lossless output loses nothing and is not
+	// reported, and neither is a cut (WarnCutDecoded).
 	WarnCopyDecoded
 )
 

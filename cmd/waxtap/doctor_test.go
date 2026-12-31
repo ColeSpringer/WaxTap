@@ -537,6 +537,16 @@ func TestProbeSidecarsPing(t *testing.T) {
 		}
 	})
 
+	// A session that answers the ping can still be refusing every video.
+	t.Run("a live session that serves no video keeps the count", func(t *testing.T) {
+		probes := probeSidecars(context.Background(), sidecarProviders{
+			ping: pingWith(waxtap.SidecarHealth{OK: true, Probe: "tenant", Reason: "ok", ContextFailures: 3}, nil),
+		}, "dummyVideo0", time.Minute)
+		if p := probes[0]; !p.OK || p.Status != "healthy" || p.ContextFailures != 3 {
+			t.Errorf("ping = %+v, want healthy with 3 refused contexts", p)
+		}
+	})
+
 	// A ping that failed on a tenant whose launches were already failing
 	// states the probe's failure in the one account the body has. The entry
 	// keeps the counts, takes the wait from the refusal so the line and the
@@ -756,6 +766,9 @@ func TestDoctorHumanPingLines(t *testing.T) {
 		{"no-session behind refused sessions", doctorSidecarProbe{Endpoint: "ping", OK: true, LatencyMs: 12, Probe: "tenant", Reason: "no-session", AttestationRefusals: 4, RetryAfterSeconds: 15}, "sidecar:  ping ok (12 ms, tenant no-session, 4 sessions refused)"},
 		{"a live session after one refused", doctorSidecarProbe{Endpoint: "ping", OK: true, LatencyMs: 12, Probe: "tenant", Reason: "ok", AttestationRefusals: 1}, "sidecar:  ping ok (12 ms, tenant ok, 1 session refused)"},
 		{"asleep behind both runs", doctorSidecarProbe{Endpoint: "ping", OK: true, LatencyMs: 4, Probe: "tenant", Reason: "no-session", LaunchFailures: 1, AttestationRefusals: 4, BrowserIdle: true}, "sidecar:  ping ok (4 ms, tenant no-session, 1 launch failed, 4 sessions refused, browser idle)"},
+		// Refused videos follow the refused sessions, as WaxSeal's ping has them.
+		{"a live session that refused a video", doctorSidecarProbe{Endpoint: "ping", OK: true, LatencyMs: 12, Probe: "tenant", Reason: "ok", ContextFailures: 1}, "sidecar:  ping ok (12 ms, tenant ok, 1 context refused)"},
+		{"refused sessions and videos", doctorSidecarProbe{Endpoint: "ping", OK: true, LatencyMs: 12, Probe: "tenant", Reason: "ok", AttestationRefusals: 1, ContextFailures: 4}, "sidecar:  ping ok (12 ms, tenant ok, 1 session refused, 4 contexts refused)"},
 		{"answered without a health body", doctorSidecarProbe{Endpoint: "ping", OK: true, LatencyMs: 3}, "sidecar:  ping ok (3 ms)"},
 		{"probe scope without a reason word", doctorSidecarProbe{Endpoint: "ping", OK: true, LatencyMs: 12, Probe: "tenant"}, "sidecar:  ping ok (12 ms, tenant probe)"},
 		{"not offered", doctorSidecarProbe{Endpoint: "ping", OK: true, LatencyMs: 2, StatusCode: 404, Code: "not-found"}, "sidecar:  ping not offered (HTTP 404, 2 ms)"},
@@ -846,6 +859,14 @@ func TestDoctorJSONPingEntry(t *testing.T) {
 	if entry, _ := refusedRun[0].(map[string]any); entry["attestationRefusals"] != float64(4) || entry["retryAfterSeconds"] != float64(15) || entry["reasonDetail"] != "no attested session: the last session was retired: YouTube refused this browser session's attestation" {
 		t.Errorf("sidecars[0] = %v, want attestationRefusals, retryAfterSeconds, and reasonDetail", entry)
 	}
+	// So do the refused videos.
+	if _, ok := first["contextFailures"]; ok {
+		t.Errorf("sidecars[0] = %v, want no contextFailures from a daemon that reported none", first)
+	}
+	noVideo := decode(&doctorReport{Healthy: true, Sidecars: []doctorSidecarProbe{{Endpoint: "ping", OK: true, LatencyMs: 12, Probe: "tenant", Reason: "ok", ContextFailures: 3}}})
+	if entry, _ := noVideo[0].(map[string]any); entry["contextFailures"] != float64(3) {
+		t.Errorf("sidecars[0] = %v, want contextFailures", entry)
+	}
 	// So does the closed browser, and only from a daemon that is asleep.
 	if _, ok := first["browserIdle"]; ok {
 		t.Errorf("sidecars[0] = %v, want no browserIdle from a daemon whose browser runs", first)
@@ -865,7 +886,7 @@ func TestDoctorJSONPingEntry(t *testing.T) {
 	}
 	for i := 1; i < 3; i++ {
 		entry, _ := arr[i].(map[string]any)
-		for _, key := range []string{"via", "probe", "reason", "reasonDetail", "browserRelaunched", "browserIdle", "keyed", "launchFailures", "attestationRefusals"} {
+		for _, key := range []string{"via", "probe", "reason", "reasonDetail", "browserRelaunched", "browserIdle", "keyed", "launchFailures", "attestationRefusals", "contextFailures"} {
 			if _, ok := entry[key]; ok {
 				t.Errorf("sidecars[%d] = %v, want %q omitted when the daemon said nothing", i, entry, key)
 			}
@@ -1121,6 +1142,52 @@ func TestDoctorSessionNotesYieldToAProvedSession(t *testing.T) {
 			noteSidecarRefusals(env, tc.probes)
 			if notes := env.notesJSON(); len(notes) != tc.notes {
 				t.Errorf("notes = %v, want %d", notes, tc.notes)
+			}
+		})
+	}
+}
+
+// A daemon whose session answers the ping can still be refusing every video, so a
+// caveat says how many requests in a row it refused. A context it then serves ends
+// the run and the caveat with it. A session does not, and neither does a token,
+// which its cache can hold, nor a verdict on the video.
+func TestDoctorContextFailureCaveat(t *testing.T) {
+	const tail = "; a session can answer the ping and still serve no video, so see the daemon's log if the count keeps growing"
+	ping := func(n int) doctorSidecarProbe {
+		return doctorSidecarProbe{Endpoint: "ping", OK: true, Probe: "tenant", Reason: "ok", ContextFailures: n}
+	}
+	// A daemon with no session, or none YouTube passed, serves no video for the
+	// reason its own note gives.
+	launches, refused := ping(3), ping(3)
+	launches.Reason, launches.LaunchFailures = "no-session", 1
+	refused.AttestationRefusals = 2
+	cases := []struct {
+		name   string
+		probes []doctorSidecarProbe
+		want   []string
+	}{
+		{"failed launches", []doctorSidecarProbe{launches, {Endpoint: "player-context", StatusCode: 502, Error: &errorJSON{Code: "network", Message: "M"}}}, nil},
+		{"refused sessions", []doctorSidecarProbe{refused}, nil},
+		{"failed launches, and a session since", []doctorSidecarProbe{launches, {Endpoint: "session", OK: true}}, []string{"the daemon refused its last 3 requests for a video's context or stream token" + tail}},
+		{"one", []doctorSidecarProbe{ping(1)}, []string{"the daemon refused its last request for a video's context or stream token" + tail}},
+		{"several", []doctorSidecarProbe{ping(3)}, []string{"the daemon refused its last 3 requests for a video's context or stream token" + tail}},
+		{"none", []doctorSidecarProbe{ping(0)}, nil},
+		{"a context served since", []doctorSidecarProbe{ping(3), {Endpoint: "player-context", OK: true}}, nil},
+		{"a context refused since", []doctorSidecarProbe{ping(3), {Endpoint: "player-context", StatusCode: 502, Error: &errorJSON{Code: "network", Message: "M"}}}, []string{"the daemon refused its last 3 requests for a video's context or stream token" + tail}},
+		{"a session and a token since", []doctorSidecarProbe{ping(3), {Endpoint: "session", OK: true}, {Endpoint: "po-token", OK: true}}, []string{"the daemon refused its last 3 requests for a video's context or stream token" + tail}},
+		{"a verdict since", []doctorSidecarProbe{ping(3), {Endpoint: "player-context", OK: true, StatusCode: 422, Verdict: "video-unavailable"}}, []string{"the daemon refused its last 3 requests for a video's context or stream token" + tail}},
+		{"a confirmed loss", []doctorSidecarProbe{{Endpoint: "ping", Probe: "tenant", Reason: "probe-failed", ContextFailures: 3}}, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := &appEnv{out: io.Discard, errOut: io.Discard, cfg: &appConfig{}, notes: &noteCollector{}}
+			noteSidecarContextFailures(env, tc.probes)
+			var got []string
+			for _, n := range env.notesJSON() {
+				got = append(got, n.Detail)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("notes = %q\nwant    %q", got, tc.want)
 			}
 		})
 	}

@@ -907,21 +907,29 @@ func TestRunSmartCutFlacReencodes(t *testing.T) {
 	}
 }
 
-// A smart cut of an MP3 decodes and re-encodes in the family, and the
-// result says the copy was declined by the codec, which is what the facade
-// turns into cut-decoded. An accurate cut names its decode and has no copy
-// to decline; a kept named format is a copy cut again and declines the same.
+// A smart cut of an MP3 to one span copies its packets. One that keeps two
+// decodes and re-encodes in the family, and the result says the copy was declined
+// for the spans, which is what the facade turns into cut-decoded. An accurate cut
+// names its decode and has no copy to decline; a kept named format is a copy cut
+// again and declines the same.
 func TestRunSmartCutMP3ReportsTheDecline(t *testing.T) {
 	dir := t.TempDir()
 	r := newTestRunner(t)
 	src := synthSine(t, dir, "src.mp3", 2, "mp3")
+	copied, err := Run(context.Background(), r, src, filepath.Join(dir, "copied.mp3"), Spec{Remove: []cutrange.Range{{Start: 0, End: time.Second}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if copied.Transcoded || copied.CutMode != media.ModeCopy || copied.CutDeclined != media.NotDeclined {
+		t.Errorf("transcoded=%v mode=%v declined=%v, want one span's packets copied", copied.Transcoded, copied.CutMode, copied.CutDeclined)
+	}
 	keep := []cutrange.Range{{Start: 500 * time.Millisecond, End: time.Second}}
 	res, err := Run(context.Background(), r, src, filepath.Join(dir, "out.mp3"), Spec{Remove: keep}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !res.Transcoded || res.OutputCodec != media.CodecMP3 || res.CutDeclined != media.DeclinedCodec {
-		t.Errorf("transcoded=%v codec=%v declined=%v, want the family re-encode declined by the codec", res.Transcoded, res.OutputCodec, res.CutDeclined)
+	if !res.Transcoded || res.OutputCodec != media.CodecMP3 || res.CutDeclined != media.DeclinedSpans {
+		t.Errorf("transcoded=%v codec=%v declined=%v, want the family re-encode declined for its spans", res.Transcoded, res.OutputCodec, res.CutDeclined)
 	}
 	accurate, err := Run(context.Background(), r, src, filepath.Join(dir, "acc.mp3"), Spec{Remove: keep, Codec: media.CodecMP3, Keep: KeepCodec, CutMode: media.ModeAccurate}, nil)
 	if err != nil {
@@ -934,8 +942,8 @@ func TestRunSmartCutMP3ReportsTheDecline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if kept.CutDeclined != media.DeclinedCodec {
-		t.Errorf("a kept named mp3 reports %v, want the codec: the copy was tried and declined", kept.CutDeclined)
+	if kept.CutDeclined != media.DeclinedSpans {
+		t.Errorf("a kept named mp3 reports %v, want the spans: the copy was tried and declined", kept.CutDeclined)
 	}
 }
 

@@ -163,22 +163,6 @@ func (l Loss) UnplayedNote() string {
 	return r.UnplayedNote()
 }
 
-// BehindNote says that files joined into the source hold more audio than was
-// read, or "" where the read met the end of the last. The engine takes the
-// lengths MP3 files state for the length of the whole, and stops adding them up
-// at one that is cut short, so those behind it do not play
-// (docs/upstream-requests.md, WaxFlow).
-func (l Loss) BehindNote() string {
-	if len(l.Joined) == 0 {
-		return ""
-	}
-	last := l.Joined[len(l.Joined)-1]
-	if last.End >= 0 {
-		return ""
-	}
-	return fmt.Sprintf("the files joined into it state %s of audio, and what they hold past that did not play", (last.Start + last.Duration).Round(time.Second))
-}
-
 // LeadNotes puts the unplayed line (UnplayedNote) at the head of the engine's
 // remarks on a source that is not damaged, or returns them untouched for one
 // that plays to its end. notes is not modified.

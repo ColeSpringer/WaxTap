@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -67,9 +68,10 @@ type SplitPlan struct {
 
 // SplitAlbum is the disc-level metadata a sheet carries.
 type SplitAlbum struct {
-	Title, Performer, Catalog string
-	Date, Genre, Comment      string // REM DATE, REM GENRE, REM COMMENT
-	DiscNumber, DiscTotal     string // REM DISCNUMBER, REM TOTALDISCS
+	Title, Performer      string
+	Catalog               string // CATALOG, the disc's UPC/EAN, which the pieces take as their barcode
+	Date, Genre, Comment  string // REM DATE, REM GENRE, REM COMMENT
+	DiscNumber, DiscTotal string // REM DISCNUMBER, REM TOTALDISCS
 }
 
 // SplitPiece is one span of the rip and the metadata for it.
@@ -173,9 +175,36 @@ func (p *SplitPlan) pieceCut(i int) *appliedCut {
 	return &appliedCut{keeps: []cutrange.Range{{Start: piece.Start, End: end}}, total: p.Duration}
 }
 
+// copies plans the packet copy of every piece to its output, so that a rip no copy
+// divides is refused with none written. codec is the rip's, which each output has
+// to be able to hold.
+func (p *SplitPlan) copies(ctx context.Context, runner *media.Runner, outputs []string, codec string, held media.Measured) (*media.SpanCopies, error) {
+	spans := make([]cutrange.Range, len(p.Pieces))
+	fits := media.ContainersFor(codec) // none for one no container is written with
+	for i, out := range outputs {
+		if len(fits) > 0 && !media.ContainerAccepts(filepath.Ext(out), codec) {
+			return nil, fmt.Errorf("%w: piece %d: cannot copy %s audio into a %s file (choose %s); pass a format to decode it into",
+				waxerr.ErrIncompatibleSpec, i+1, codec, filepath.Ext(out), strings.Join(fits, "/"))
+		}
+		cut := p.pieceCut(i)
+		if cut == nil {
+			return nil, fmt.Errorf("%w: piece %d holds no samples", waxerr.ErrIncompatibleSpec, i+1)
+		}
+		spans[i] = cut.keeps[0]
+	}
+	copies, i, err := runner.PlanSpanCopies(ctx, p.Input, outputs, spans, p.Duration, held)
+	if err != nil {
+		return nil, fmt.Errorf("waxtap.Split: piece %d (%s): %w", i+1, outputs[i], err)
+	}
+	return copies, nil
+}
+
 // SplitResult reports a completed split.
 type SplitResult struct {
 	Outputs []string // in piece order
+	// Transcoded says the pieces were encoded, false for a split into FormatCopy,
+	// which moved the rip's packets.
+	Transcoded bool
 	// TagCarry itemizes each piece's metadata carry, in piece order; a nil
 	// entry is a piece whose carry did not run (the rip had nothing to carry).
 	TagCarry []*TagCarry
@@ -286,8 +315,37 @@ func (c *Client) PlanSplit(ctx context.Context, input string, sheet []byte) (*Sp
 	plan.Album.Comment, _ = sh.Rem("COMMENT")
 	plan.Album.DiscNumber, _ = sh.Rem("DISCNUMBER")
 	plan.Album.DiscTotal, _ = sh.Rem("TOTALDISCS")
+	markJoins(pieces, measured.Joins(), int64(audio.SampleRate/cue.FramesPerSecond))
 	plan.Pieces, plan.Skipped = splitPieces(sh, f, pieces, audio.SampleRate, total)
 	return plan, nil
+}
+
+// markJoins moves the mark between two pieces onto the place where two files joined
+// into the rip meet, where one lies less than frame, a CD frame in samples, from it.
+// A sheet states no position any closer, and a piece cut beside the join would hold a
+// sliver of its neighbor, whose format and tags it could then take, and would be of
+// two files, which no copy of an MP3 is. joins are in order, and each takes the mark
+// nearest to it.
+func markJoins(pieces []cue.Piece, joins []int64, frame int64) {
+	for _, join := range joins {
+		near, mark := frame, int64(-1)
+		for _, p := range pieces {
+			if d := max(p.From-join, join-p.From); p.From > 0 && d < near {
+				near, mark = d, p.From
+			}
+		}
+		if mark < 0 {
+			continue
+		}
+		for i := range pieces {
+			if pieces[i].From == mark {
+				pieces[i].From = join
+			}
+			if pieces[i].To == mark {
+				pieces[i].To = join
+			}
+		}
+	}
 }
 
 // splitPieces pairs the file's pieces with the sheet's tracks: the pieces the
@@ -379,20 +437,21 @@ func trackTotal(sh *cue.Sheet) int {
 	return total
 }
 
-// Split writes plan's pieces to outputs, one file per piece in plan order,
-// re-encoding each under spec. Every piece decodes only its own span, so the
-// whole split costs about one decode of the rip. The sheet's metadata is
-// written onto each piece over the rip's own tags and cover art; a metadata
-// failure warns and leaves the audio, the way a single file's carry does.
+// Split writes plan's pieces to outputs, one file per piece in plan order, under
+// spec. An encode decodes only each piece's own span, so the whole split costs
+// about one decode of the rip. FormatCopy moves the rip's packets instead, for a
+// codec that is cut without a decode (MP3, Opus, AAC-LC), and the pieces are as
+// exact as decoded ones: they meet to the sample. A rip no copy divides is refused
+// before any piece is written. An Opus or AAC decoder settles over the first tenth
+// of a second of a copied piece. The sheet's metadata is written onto each piece
+// over the rip's own tags and cover art; a metadata failure warns and leaves the
+// audio, the way a single file's carry does.
 func (c *Client) Split(ctx context.Context, plan *SplitPlan, outputs []string, spec TranscodeSpec) (*SplitResult, error) {
 	if plan == nil || len(plan.Pieces) == 0 {
 		return nil, fmt.Errorf("%w: no split plan", waxerr.ErrIncompatibleSpec)
 	}
 	if len(outputs) != len(plan.Pieces) {
 		return nil, fmt.Errorf("%w: %d outputs for %d pieces", waxerr.ErrIncompatibleSpec, len(outputs), len(plan.Pieces))
-	}
-	if spec.Format == FormatCopy {
-		return nil, fmt.Errorf("%w: a split decodes the rip, so it needs a real format, not copy", waxerr.ErrIncompatibleSpec)
 	}
 	if err := validateBitrate(&spec); err != nil {
 		return nil, err
@@ -419,11 +478,31 @@ func (c *Client) Split(ctx context.Context, plan *SplitPlan, outputs []string, s
 	}
 
 	runner := c.engine()
+	// One probe of the rip, for the facts every piece shares: the source codec
+	// (which a copy keeps, and a lossy rip's decode can overshoot, which the
+	// clipping policy suppresses) and the engine's remarks on the file.
+	in := probeAudio(ctx, runner, plan.Input)
 	held, err := plan.held(ctx, runner)
 	if err != nil {
 		return nil, fmt.Errorf("waxtap.Split: %w", err)
 	}
-	res := &SplitResult{Outputs: make([]string, len(outputs)), TagCarry: make([]*TagCarry, len(outputs)), InputLoss: make([]*InputLoss, len(outputs)),
+	// render writes piece i. Held to the length the pieces were checked against: a
+	// cut in the gap between what the headers declare and what the rip holds
+	// passed the plan, and the rip's own declaration would refuse it here.
+	render := func(i int) (media.Result, error) {
+		p := plan.Pieces[i]
+		return runner.RenderSpan(ctx, plan.Input, outputs[i], p.StartSample, p.EndSample, held,
+			media.Spec{Codec: codec, Bitrate: spec.Bitrate, BitDepth: spec.BitDepth})
+	}
+	if codec == media.CodecCopy {
+		copies, err := plan.copies(ctx, runner, outputs, in.codec, held)
+		if err != nil {
+			return nil, err
+		}
+		defer copies.Close()
+		render = func(i int) (media.Result, error) { return copies.Write(ctx, i) }
+	}
+	res := &SplitResult{Outputs: make([]string, len(outputs)), Transcoded: codec != media.CodecCopy, TagCarry: make([]*TagCarry, len(outputs)), InputLoss: make([]*InputLoss, len(outputs)),
 		UnplayedBytes: make([]int64, len(outputs)), JoinedStreams: make([][]JoinedStream, len(outputs))}
 	em := newEmitter(nil, "")
 	var carry albumCarryWarns
@@ -434,23 +513,16 @@ func (c *Client) Split(ctx context.Context, plan *SplitPlan, outputs []string, s
 	// are of it. A rip of a radio stream is such a file, a song a link, and a
 	// ripper that keeps it whole writes the sheet beside it.
 	joined := held.Joined(plan.Rate)
-	// One probe of the rip, for the facts every piece shares: the source codec
-	// (a lossy rip's decode can overshoot, which the clipping policy suppresses)
-	// and the engine's remarks on the file.
-	in := probeAudio(ctx, runner, plan.Input)
 	// unplayed is the stream behind the rip's track, as the piece that ran to
-	// the track's end met it; it leads the rip's remarks.
+	// the track's end met it; it leads the rip's remarks. converted is what the
+	// pieces play in another format than its own.
 	var unplayed media.Loss
-	enc := media.Spec{Codec: codec, Bitrate: spec.Bitrate, BitDepth: spec.BitDepth}
+	var converted []string
 	for i, out := range outputs {
-		p := plan.Pieces[i]
 		if err := ensureParentDir(out); err != nil {
 			return nil, fmt.Errorf("waxtap.Split: piece %d (%s): %w", i+1, out, err)
 		}
-		// Held to the length the pieces were checked against: a cut in the gap
-		// between what the headers declare and what the rip holds passed the
-		// plan, and the rip's own declaration would refuse it here.
-		sres, err := runner.RenderSpan(ctx, plan.Input, out, p.StartSample, p.EndSample, held, enc)
+		sres, err := render(i)
 		if err != nil {
 			return nil, fmt.Errorf("waxtap.Split: piece %d (%s): %w", i+1, out, err)
 		}
@@ -463,6 +535,7 @@ func (c *Client) Split(ctx context.Context, plan *SplitPlan, outputs []string, s
 		res.UnplayedBytes[i] = sres.Loss.UnplayedBytes
 		damaged.observe(out, inputDamageNote(sres.Loss.Lead(sres.InputWarnings)), sres.Loss.Counted())
 		unplayed.UnplayedBytes = max(unplayed.UnplayedBytes, sres.Loss.UnplayedBytes)
+		converted = mergeRemarks(converted, sres.Converted)
 		levels.observe(out, in.codec, sres.Levels)
 		tem := newEmitter(nil, "")
 		// The piece is one kept span of the rip, so the rip's chapters and synced
@@ -478,7 +551,7 @@ func (c *Client) Split(ctx context.Context, plan *SplitPlan, outputs []string, s
 		carry.observe(em, tem.collected())
 		res.Outputs[i] = out
 	}
-	noted.observe(plan.Input, inputNote(unplayed.LeadNotes(in.notes)), false)
+	noted.observe(plan.Input, inputNote(unplayed.LeadNotes(slices.Concat(media.Placed(converted, joined), in.notes))), false)
 	carry.warn(em)
 	damaged.warn(em)
 	noted.warn(em)
@@ -488,13 +561,13 @@ func (c *Client) Split(ctx context.Context, plan *SplitPlan, outputs []string, s
 }
 
 // splitTags writes a piece's metadata: the rip's own tags and pictures, as from
-// read them, carried first (the transfer, own-audio values dropped since the
-// audio was re-encoded), then the sheet's fields on top. Per-track fields (title, ISRC,
-// the numbering) are the sheet's whether or not it filled them in, since the
-// rip's own describe the whole disc; the artist falls back to the disc's
-// performer, which is the track's on an ordinary rip. Disc-level fields fill
-// only where the rip carried none, since a tagged rip usually knows its album
-// better than a REM line does.
+// read them, carried first (the transfer, own-audio values dropped since they
+// describe the whole rip), then the sheet's fields on top. Per-track fields
+// (title, ISRC, the numbering) are the sheet's whether or not it filled them in,
+// since the rip's own describe the whole disc; the artist falls back to the
+// disc's performer, which is the track's on an ordinary rip. Disc-level fields
+// fill only where the rip carried none, since a tagged rip usually knows its
+// album better than a REM line does.
 //
 // A piece that is one of the streams joined into the rip (from.own) carries that
 // song's own tags instead, which describe the piece: its title and ISRC stand
@@ -570,7 +643,9 @@ func (c *Client) splitTags(ctx context.Context, plan *SplitPlan, i int, out stri
 	}
 	fill(tag.Album, plan.Album.Title)
 	fill(tag.AlbumArtist, plan.Album.Performer)
-	fill(tag.CatalogNumber, plan.Album.Catalog)
+	if strings.Trim(plan.Album.Catalog, "0") != "" { // all zeros for a disc with none
+		fill(tag.Barcode, plan.Album.Catalog)
+	}
 	fill(tag.RecordingDate, plan.Album.Date)
 	fill(tag.Genre, plan.Album.Genre)
 	fill(tag.Comment, plan.Album.Comment)

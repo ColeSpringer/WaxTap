@@ -350,29 +350,38 @@ session is the daemon's last, and a `doctor-caveat` note says the count, then
 the wait or that the current session has not passed its proof, and to check
 the daemon's timezone against its IP's location. The count already says what
 failed, so the note leaves the refusal's account to `reasonDetail`. Beside
-failed launches the launch note states the wait. Neither note is printed
-when a session or player-context probe then succeeds: WaxSeal serves those
-only from a session that passed its proof, which ends both runs, so the
-daemon recovered during the check, and the line keeps the counts the ping
-saw. A token probe is not that evidence, since minting runs no proof. The run's `--api-key`
-and the daemon's keying are compared: a key given to a keyless daemon is not
-checked, and a keyed daemon asked without one answers the endpoint probes at
-daemon scope. Either mismatch is a `doctor-caveat` note. A 200 is healthy or a benign window and
-keeps the run healthy. A 503 is a loss the daemon confirmed: it fails the run
-as exit 9 with the reason as the entry's code, as does a 200 that says
+failed launches the launch note states the wait. Refused videos show as
+`consecutive_player_context_failures`, in every tenant answer from WaxSeal
+v1.7.3 on: the requests in a row the daemon refused a video's player context or
+stream token, a video's own verdict aside, 0 once one is served. A session can
+answer the ping, and hold its proof, and still serve no video, so the ping is
+healthy and this count is the one sign of it. The line adds it (`26 contexts
+refused`), the `--json` entry carries `contextFailures`, and a `doctor-caveat`
+note says to look at the daemon's log if it keeps growing, unless the
+player-context probe was then served one or one of the other two notes already
+says why no video is. Neither of those two is printed when a session or
+player-context probe then succeeds: WaxSeal serves those only from a session
+that passed its proof, which ends both runs, so the daemon recovered during the
+check, and the line keeps the counts the ping saw. A token probe is not that
+evidence, since minting runs no proof. The run's `--api-key` and the daemon's
+keying are compared: a key given to a keyless daemon is not checked, and a
+keyed daemon asked without one answers the endpoint probes at daemon scope.
+Either mismatch is a `doctor-caveat` note. A 200 is healthy or a benign window
+and keeps the run healthy. A 503 is a loss the daemon confirmed: it fails the
+run as exit 9 with the reason as the entry's code, as does a 200 that says
 `probe-failed`, which a daemon predating `?strict` sends; an endpoint probe
 that also failed names the run's error ahead of it, since the endpoints are
-what a download hits. A 200 whose JSON carries no health body (bgutil's
-`/ping` reports its uptime and version) counts as answered, and a status that
-names a missing route (404, 405, 410, 501) from a daemon with no `/ping` is
-recorded as not offered without failing the run. Unless `sidecarTimeoutSeconds`
-is set, the ping is allowed 110 s, WaxSeal's own healthcheck allowance for a
-probe that finds the browser wedged and tears it down and relaunches it
-(102 s, 105 on Windows), rather than the 60 s the other requests default to:
-a healthy daemon answers in one round trip, and the answer that runs long is
-the verdict the ping exists to fetch. A set `sidecarTimeoutSeconds` bounds the
-ping like every other request. Library callers ask the same question with
-`waxtap.PingSidecar`, bounded the same way and by their context.
+what a download hits. A 200 whose JSON carries no health body (bgutil's `/ping`
+reports its uptime and version) counts as answered, and a status that names a
+missing route (404, 405, 410, 501) from a daemon with no `/ping` is recorded as
+not offered without failing the run. Unless `sidecarTimeoutSeconds` is set, the
+ping is allowed 110 s, WaxSeal's own healthcheck allowance for a probe that
+finds the browser wedged and tears it down and relaunches it (102 s, 105 on
+Windows), rather than the 60 s the other requests default to: a healthy daemon
+answers in one round trip, and the answer that runs long is the verdict the
+ping exists to fetch. A set `sidecarTimeoutSeconds` bounds the ping like every
+other request. Library callers ask the same question with `waxtap.PingSidecar`,
+bounded the same way and by their context.
 
 `player-context-failed` (HTTP 502) comes in two shapes. A bot check the
 sidecar's browser hits ("Sign in to confirm you're not a bot") buys a fresh
@@ -551,8 +560,8 @@ after a report pays the retirement.
 ## Cut precision
 
 A packet-level copy cut never delivers audio from outside the request, and each
-interior edge lands within one packet inside it (WaxFlow ADR-0011, `CutVersion`
-`cut-3`). The first span's head and the last span's tail are exact: their slop
+interior edge lands within one packet inside it (WaxFlow's `CutVersion` is
+`cut-4`). The first span's head and the last span's tail are exact: their slop
 rides in the synthesized gapless trims rather than being delivered. Every
 interior join snaps inward instead, because no per-splice trim exists to hide a
 pre-roll in and delivering one would mean handing back 20 ms of Opus, 21 ms of
@@ -565,6 +574,37 @@ Everything derived from a cut follows the landed spans, not the request: the
 removed duration, the short-decode check, and the chapter and lyric remaps. A
 span that keeps no whole packet declines to the re-encode rung, which cuts it
 exactly.
+
+An MP3 frame can start in the bytes of the frames ahead of it, so an MP3 cut
+opens on a silent frame that holds what the first kept ones reach back into,
+and its length joins the trim at the head. Such a cut decodes to the very
+samples the file does. It keeps one span: a second would need a silent frame
+between the two, and no MP3 states a trim there, so WaxFlow declines it to the
+re-encode rung.
+
+No packet copy carries the headers of two streams, or the encoder's trims where
+two MP3s meet, and a decode of files joined end to end plays them all in the
+first one's format. So a cut of such a file (chained Ogg links, MP3s, ADTS
+files of several formats) is made of the ones from the first it keeps audio of
+to the last, their bytes being a file of their own (`narrowed` in
+`internal/media/joined.go`). It comes in the format of the first it keeps, and
+copies where it keeps only one, or where what is left has neither obstacle
+(ADTS files of one format).
+
+What the walk of the whole file found stands over what is read off such a part
+alone. ffmpeg's concat writes one head for all it joins, so its first file read
+alone seems cut short, and its last has no trim at its end. A part in which the
+walk finds other streams than the whole file has there, as behind an MP3 that
+broke off, is not used, and the cut is made of the whole file
+(docs/upstream-requests.md).
+
+A split that copies plans every piece before it writes one, so a rip no copy
+divides leaves none behind; one that encodes renders piece by piece, and a
+later failure leaves the earlier pieces. Either way they are cut on one
+measurement of the rip, each of one span, so they are exact at both ends. A CUE
+sheet states a position to 1/75 s, so a mark less than that from where two
+joined files meet is moved onto the join. An Opus or AAC decoder settles over
+the first tenth of a second of a copied piece, as it does after a seek.
 
 `--cut-mode copy-exact` sets WaxFlow's `TranscodeOptions.SpliceTrims`: the
 pre-roll packets ahead of each interior head are walked and carry a
@@ -681,8 +721,14 @@ and `mp3.wav` the frames of a generated MP3 wrapped in a WAV by ffmpeg's muxer,
 the two codec-in-a-writable-container cases. `chained.opus` is liquidsoap's
 file output over two generated sines, a chained Ogg Opus as a stream recording
 is, and `ffmpeg-opus.webm` ffmpeg's libopus WebM of a generated sine, a WebM
-whose bytes WaxFlow's own muxer does not reproduce. Nothing under `testdata/`
-is a real recording.
+whose bytes WaxFlow's own muxer does not reproduce. `concat-rates.mp3` is two
+generated sines at 44.1 and 24 kHz joined by ffmpeg's concat demuxer, under one
+head that counts both files' frames as if they were of one length,
+`broken-chapter.mp3` the first bytes of an ffmpeg MP3 of one, as a download
+that broke off leaves them, with two more behind it, and `rip-intro.aac` a
+generated tone in 22.05 kHz mono ADTS ahead of one in 44.1 kHz stereo, as a
+station's announcement sits ahead of its stream. Nothing under `testdata/` is a
+real recording.
 
 ## Releasing
 

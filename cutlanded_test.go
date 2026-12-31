@@ -255,7 +255,7 @@ func TestProcessSmartCutSaysWhenItDecoded(t *testing.T) {
 	if !res.Transcoded || res.CutMode != CutAccurate {
 		t.Fatalf("Transcoded = %v, CutMode = %v, want the family re-encode", res.Transcoded, res.CutMode)
 	}
-	if w, ok := findWarning(res.Warnings, WarnCutDecoded); !ok || !strings.Contains(w.Detail, "mp3") || !strings.Contains(w.Detail, "cannot be cut in place") || !strings.Contains(w.Detail, "second lossy generation") {
+	if w, ok := findWarning(res.Warnings, WarnCutDecoded); !ok || !strings.Contains(w.Detail, "mp3") || !strings.Contains(w.Detail, "an MP3 packet cut keeps one span") || !strings.Contains(w.Detail, "second lossy generation") {
 		t.Errorf("warnings = %v, want cut-decoded naming mp3, the reason, and the generation", res.Warnings)
 	}
 	if _, ok := findWarning(res.Warnings, WarnImplicitLossy); ok {

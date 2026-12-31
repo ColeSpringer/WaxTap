@@ -4,6 +4,8 @@ import (
 	"context"
 
 	"github.com/colespringer/waxflow/format"
+
+	"github.com/colespringer/waxtap/v3/internal/cutrange"
 )
 
 // PlanEncode reports what an encode of input under spec delivers, from
@@ -24,15 +26,27 @@ import (
 // fail, classified the same way: a rate under the encoder's floor is refused
 // here rather than after a file is written.
 //
+// keeps are the spans of a cut that the encode is of, nil for one of the whole,
+// and source what MeasureLength found of input: of streams of several formats
+// joined into it, the encoder gets the format of the first the cut keeps.
+//
 // The plan itself decodes nothing, but opening the source to read its headers
 // is real I/O, so it takes a concurrency slot and stops at a cancellation like
 // every other read here: an album plans once per track.
-func (r *Runner) PlanEncode(ctx context.Context, input, output string, spec Spec) (channels, bitRate int, err error) {
+func (r *Runner) PlanEncode(ctx context.Context, input, output string, spec Spec, source Measured, keeps []cutrange.Range) (channels, bitRate int, err error) {
 	src, closeSrc, err := openSource(input)
 	if err != nil {
 		return 0, 0, err
 	}
 	defer closeSrc()
+	if source.walked.Chained > 0 && len(keeps) > 0 {
+		// Ahead of the slot below, since this measures, which takes one.
+		of, _, err := r.kept(ctx, source.of(src, hintFor(input), input), keeps)
+		if err != nil {
+			return 0, 0, err
+		}
+		src = of.src
+	}
 	if err := r.acquire(ctx); err != nil {
 		return 0, 0, err
 	}

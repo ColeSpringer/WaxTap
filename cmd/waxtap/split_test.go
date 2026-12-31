@@ -77,6 +77,79 @@ func TestSplitCommandFindsTheSiblingSheet(t *testing.T) {
 	}
 }
 
+// A lossy rip that packets divide is split without a decode unless a format is
+// named, into the container it is in, or the one that states a cut's trims where
+// that states none.
+func TestSplitCommandCopiesALossyRip(t *testing.T) {
+	dir, rip, cue := splitFixture(t, cliSplitSheet)
+	for _, tc := range []struct{ rip, format, ext string }{{"mix.mp3", "mp3", ".mp3"}, {"mix.opus", "opus", ".opus"}, {"mix.m4a", "aac", ".m4a"}, {"mix.aac", "aac", ".m4a"}} {
+		t.Run(tc.rip, func(t *testing.T) {
+			in, out := filepath.Join(dir, tc.rip), filepath.Join(t.TempDir(), "out")
+			if _, stderr, code := runMain(t, "transcode", rip, "-f", tc.format, "-o", in); code != 0 {
+				t.Fatalf("fixture transcode failed: %s", stderr)
+			}
+			stdout, stderr, code := runMain(t, "split", in, "--cue", cue, "-d", out, "--json")
+			if code != 0 {
+				t.Fatalf("exit code = %d, want 0\nstderr:\n%s", code, stderr)
+			}
+			doc := oneJSONDoc(t, stdout)
+			if doc["transcoded"] != false || doc["warnings"] != nil {
+				t.Errorf("transcoded = %v, warnings = %v; want a copy with nothing to warn of", doc["transcoded"], doc["warnings"])
+			}
+			for _, name := range []string{"01 - One", "02 - Two", "03 - Three"} {
+				if _, err := os.Stat(filepath.Join(out, name+tc.ext)); err != nil {
+					t.Errorf("missing %s: %v", name+tc.ext, err)
+				}
+			}
+			stdout, _, _ = runMain(t, "split", in, "--cue", cue, "-d", filepath.Join(out, "again"))
+			if !strings.Contains(stdout, "(3 tracks, packets copied)") {
+				t.Errorf("want the summary to say the packets were copied:\n%s", stdout)
+			}
+		})
+	}
+	// An ALAC image, as XLD writes beside its sheet, is a lossless rip under an
+	// extension that more often holds AAC.
+	alac := filepath.Join(dir, "image.m4a")
+	if _, stderr, code := runMain(t, "transcode", rip, "-f", "alac", "-o", alac); code != 0 {
+		t.Fatalf("fixture transcode failed: %s", stderr)
+	}
+	if _, stderr, code := runMain(t, "split", alac, "--cue", cue, "-d", filepath.Join(dir, "alac")); code != 0 {
+		t.Errorf("an ALAC rip: exit code = %d, want 0\nstderr:\n%s", code, stderr)
+	} else {
+		client, err := waxtap.New(waxtap.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out, err := client.ProbeAudio(t.Context(), filepath.Join(dir, "alac", "01 - One.m4a")); err != nil || out.Codec != "alac" {
+			t.Errorf("an ALAC rip split into %q (%v), want alac", out.Codec, err)
+		}
+	}
+	// A rip whose name says nothing of its container, as `download -o mix` writes
+	// one, is split into its codec's own.
+	b, err := os.ReadFile(filepath.Join(dir, "mix.opus"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"mix", "mix.weba"} {
+		if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out := filepath.Join(t.TempDir(), "out")
+		if _, stderr, code := runMain(t, "split", filepath.Join(dir, name), "--cue", cue, "-d", out); code != 0 {
+			t.Errorf("%s: exit code = %d, want 0\nstderr:\n%s", name, code, stderr)
+		} else if _, err := os.Stat(filepath.Join(out, "01 - One.opus")); err != nil {
+			t.Errorf("%s: want .opus pieces: %v", name, err)
+		}
+	}
+	stdout, stderr, code := runMain(t, "split", filepath.Join(dir, "mix.mp3"), "--cue", cue, "-f", "flac", "-d", filepath.Join(dir, "decoded"), "--json")
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0\nstderr:\n%s", code, stderr)
+	}
+	if doc := oneJSONDoc(t, stdout); doc["transcoded"] != true {
+		t.Errorf("transcoded = %v under --format flac, want true", doc["transcoded"])
+	}
+}
+
 func TestSplitCommandJSON(t *testing.T) {
 	dir, rip, cue := splitFixture(t, cliSplitSheet)
 	out := filepath.Join(dir, "out")
@@ -122,23 +195,37 @@ func TestSplitCommandRefusals(t *testing.T) {
 		}
 	})
 
-	t.Run("copy format", func(t *testing.T) {
+	t.Run("copy of a lossless rip", func(t *testing.T) {
 		_, rip, cue := splitFixture(t, cliSplitSheet)
 		_, stderr, code := runMain(t, "split", rip, "--cue", cue, "-f", "copy")
-		if code != 2 || !strings.Contains(stderr, "decodes the rip") {
-			t.Errorf("exit %d, stderr %q; want exit 2", code, stderr)
+		if code != 2 || !strings.Contains(stderr, "cannot be cut in place") || !strings.Contains(stderr, "pass a format") {
+			t.Errorf("exit %d, stderr %q; want exit 2 naming the codec and the way out", code, stderr)
 		}
 	})
 
-	t.Run("lossy rip needs a format", func(t *testing.T) {
+	t.Run("a lossy rip no copy divides needs a format", func(t *testing.T) {
+		dir, rip, cue := splitFixture(t, cliSplitSheet)
+		ogg := filepath.Join(dir, "rip.ogg")
+		if _, _, code := runMain(t, "transcode", rip, "-f", "vorbis", "-o", ogg); code != 0 {
+			t.Fatal("fixture transcode failed")
+		}
+		_, stderr, code := runMain(t, "split", ogg, "--cue", cue)
+		if code != 2 || !strings.Contains(stderr, "pass --format") || !strings.Contains(stderr, "vorbis") {
+			t.Errorf("exit %d, stderr %q; want exit 2 asking for --format", code, stderr)
+		}
+	})
+
+	t.Run("an encoder's flag beside a copy", func(t *testing.T) {
 		dir, rip, cue := splitFixture(t, cliSplitSheet)
 		mp3 := filepath.Join(dir, "rip.mp3")
 		if _, _, code := runMain(t, "transcode", rip, "-f", "mp3", "-o", mp3); code != 0 {
 			t.Fatal("fixture transcode failed")
 		}
-		_, stderr, code := runMain(t, "split", mp3, "--cue", cue)
-		if code != 2 || !strings.Contains(stderr, "pass --format") {
-			t.Errorf("exit %d, stderr %q; want exit 2 asking for --format", code, stderr)
+		for _, args := range [][]string{{"--bitrate", "128000"}, {"--format", "copy", "--bit-depth", "16"}} {
+			_, stderr, code := runMain(t, append([]string{"split", mp3, "--cue", cue}, args...)...)
+			if code != 2 || !strings.Contains(stderr, "pass --format") {
+				t.Errorf("%v: exit %d, stderr %q; want exit 2 asking for the encoder", args, code, stderr)
+			}
 		}
 	})
 

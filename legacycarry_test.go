@@ -98,6 +98,43 @@ func TestCarryTagsCarriesAnID3v1OnlyMP3(t *testing.T) {
 	}
 }
 
+// An ID3v1 field ends at its first NUL, whatever a tagger that reused the tag
+// left behind that one, and a tag of Debian's id3v2, which keeps a byte of each
+// character, spells no words of a name past Latin-1: it is left behind rather
+// than carried as text. A quote of a Windows code page is a character like any.
+func TestCarryTagsReadsAnID3v1TagAsItsFieldsSpellIt(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	c := newOfflineClient(t)
+	audio := toneFile(t, c, FormatMP3, ".mp3", 1000, 1, "")
+	for _, tc := range []struct {
+		name          string
+		tail          []byte
+		title, artist []string
+	}{
+		{"old bytes behind the end", id3v1("Title\x00\x01junk", "\x00old", "", "", "", 0, 255), []string{"Title"}, nil},
+		{"a Cyrillic title", id3v1("\x13;020 1", "02B>@", "", "", "", 0, 255), nil, nil},
+		{"a Windows quote", id3v1("Don\x92t Stop", "Someone", "", "", "", 0, 255), []string{"Don\u0092t Stop"}, []string{"Someone"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := writeFile(t, dir, strings.ReplaceAll(tc.name, " ", "-")+".mp3", slices.Concat(audio, tc.tail))
+			res, err := c.Process(context.Background(), ProcessRequest{Input: in, ProcessSpec: ProcessSpec{Output: ToFile(strings.TrimSuffix(in, ".mp3") + ".flac"), Transcode: &TranscodeSpec{Format: FormatFLAC}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc := parseOutput(t, res.OutputPath)
+			for k, want := range map[tag.Key][]string{tag.Title: tc.title, tag.Artist: tc.artist} {
+				if v, _ := doc.Get(k); !slices.Equal(v, want) {
+					t.Errorf("%s = %q, want %q", k, v, want)
+				}
+			}
+			if d := warningDetail(res, WarnTagCarry); d != "" {
+				t.Errorf("tag-carry-incomplete = %q, want none", d)
+			}
+		})
+	}
+}
+
 // strayID3v2 returns an ID3v2 tag as mid3v2 or EAC's ID3 option writes one
 // ahead of a file that is not an MP3: WaxLabel writes it onto an MP3, and its
 // bytes are taken from there.

@@ -96,6 +96,7 @@ func newDoctorCmd() *cobra.Command {
 			noteSidecarKeying(env, rep.Sidecars)
 			noteSidecarLaunchFailures(env, rep.Sidecars)
 			noteSidecarRefusals(env, rep.Sidecars)
+			noteSidecarContextFailures(env, rep.Sidecars)
 			noteSidecarStreamToken(env, rep.Sidecars)
 
 			var lastErr error
@@ -362,6 +363,10 @@ type doctorSidecarProbe struct {
 	// Only the ping sets them.
 	LaunchFailures      int `json:"launchFailures,omitempty"`
 	AttestationRefusals int `json:"attestationRefusals,omitempty"`
+	// ContextFailures counts the requests in a row the daemon refused a video's
+	// player context or stream token, which a session that answers the ping can
+	// still do. Only the ping sets it.
+	ContextFailures int `json:"contextFailures,omitempty"`
 	// Status is the ping's verdict in one word, so a consumer reads it
 	// instead of deriving it from ok, statusCode, and the health fields:
 	// "healthy" (a health body whose reason is ok or a benign window),
@@ -464,6 +469,7 @@ func probeSidecars(ctx context.Context, s sidecarProviders, videoID string, budg
 		p.Keyed = health.Keyed
 		p.LaunchFailures = health.LaunchFailures
 		p.AttestationRefusals = health.AttestationRefusals
+		p.ContextFailures = health.ContextFailures
 		if p.OK {
 			// A healthy ping has no refusal to carry the daemon's account of
 			// its reason or its wait, which failed launches and refused
@@ -719,6 +725,35 @@ func noteSidecarRefusals(env *appEnv, probes []doctorSidecarProbe) {
 	}
 }
 
+// noteSidecarContextFailures says what a healthy ping that counts refused videos
+// does not: that its session answers and serves none. WaxSeal counts the requests
+// in a row it refused a video's context or token and gives no other sign here. A
+// context it then served ended the run and drops the note. A session, a token,
+// which its cache can hold, and a verdict on the video end nothing. Beside failed
+// launches or refused sessions the note on those already says why no video is
+// served, so this one is left out unless a session since then dropped that one.
+func noteSidecarContextFailures(env *appEnv, probes []doctorSidecarProbe) {
+	for _, p := range probes {
+		if p.Endpoint == "player-context" && p.OK && p.Verdict == "" {
+			return
+		}
+	}
+	for _, p := range probes {
+		if p.Endpoint != doctorProbePing || p.ContextFailures == 0 || !p.OK {
+			continue
+		}
+		if (p.LaunchFailures > 0 || p.AttestationRefusals > 0) && !sessionProved(probes) {
+			return
+		}
+		last := "last request"
+		if p.ContextFailures > 1 {
+			last = fmt.Sprintf("last %d requests", p.ContextFailures)
+		}
+		env.note(noteDoctorCaveat, "the daemon refused its %s for a video's context or stream token; a session can answer the ping and still serve no video, so see the daemon's log if the count keeps growing", last)
+		return
+	}
+}
+
 // sessionProved reports whether an endpoint probe after the ping got a session
 // or a context. WaxSeal serves either only from a session that passed its
 // streaming proof, which ends a run of failed launches and one of refused
@@ -801,17 +836,20 @@ func pingFailureDetail(p doctorSidecarProbe) string {
 
 // pingStateParts words what a ping's health body said beyond its scope and
 // reason, in the one order both line shapes print it: the launches that had
-// failed and the sessions YouTube refused, in the order WaxSeal's own ping
-// command prints the two counts, a browser closed for idleness (worded as
-// that command words it), the daemon's keying where the line states it,
-// which the healthy one does, and a relaunch the probe made. The first three
-// explain a no-session, so they sit nearest the reason.
+// failed, the sessions YouTube refused and the videos the daemon did, in the
+// order WaxSeal's own ping command prints the counts, a browser closed for
+// idleness (worded as that command words it), the daemon's keying where the
+// line states it, which the healthy one does, and a relaunch the probe made.
+// The counts and the browser explain a reason, so they sit nearest it.
 func pingStateParts(p doctorSidecarProbe, keyed bool) []string {
 	var parts []string
 	if n := countPart(p.LaunchFailures, "launch failed", "launches failed"); n != "" {
 		parts = append(parts, n)
 	}
 	if n := countPart(p.AttestationRefusals, "session refused", "sessions refused"); n != "" {
+		parts = append(parts, n)
+	}
+	if n := countPart(p.ContextFailures, "context refused", "contexts refused"); n != "" {
 		parts = append(parts, n)
 	}
 	if p.BrowserIdle {

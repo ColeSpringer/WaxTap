@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -20,12 +21,13 @@ import (
 
 	"github.com/colespringer/waxtap/v3/internal/media"
 	"github.com/colespringer/waxtap/v3/internal/mediatest"
+	"github.com/colespringer/waxtap/v3/waxerr"
 )
 
 // A 6 s rip divided into three 2 s tracks, the shape every case below varies.
 const splitSheet = `PERFORMER "Test Performer"
 TITLE "Test Album"
-CATALOG 0000000000000
+CATALOG 0012345678905
 REM DATE 2026
 REM GENRE Test
 FILE "rip.wav" WAVE
@@ -82,7 +84,7 @@ func TestPlanSplit(t *testing.T) {
 			t.Errorf("piece %d Start = %v, want %v", i, p.Start, want)
 		}
 	}
-	if plan.Album.Title != "Test Album" || plan.Album.Date != "2026" || plan.Album.Genre != "Test" || plan.Album.Catalog != "0000000000000" {
+	if plan.Album.Title != "Test Album" || plan.Album.Date != "2026" || plan.Album.Genre != "Test" || plan.Album.Catalog != "0012345678905" {
 		t.Errorf("album = %+v", plan.Album)
 	}
 	if plan.Pieces[1].ISRC != "AAAAA0000001" {
@@ -151,8 +153,9 @@ func TestSplitWritesPiecesAndTags(t *testing.T) {
 		if get(tag.TrackTotal) != "3" {
 			t.Errorf("piece %d track total = %q, want 3", i+1, get(tag.TrackTotal))
 		}
-		if get(tag.Genre) != "Test" || get(tag.CatalogNumber) != "0000000000000" {
-			t.Errorf("piece %d genre = %q, catalog = %q", i+1, get(tag.Genre), get(tag.CatalogNumber))
+		// The sheet's CATALOG is the disc's UPC/EAN, not the label's number.
+		if get(tag.Genre) != "Test" || get(tag.Barcode) != "0012345678905" || get(tag.CatalogNumber) != "" {
+			t.Errorf("piece %d genre = %q, barcode = %q, catalog number = %q", i+1, get(tag.Genre), get(tag.Barcode), get(tag.CatalogNumber))
 		}
 		if !strings.HasPrefix(get(tag.RecordingDate), "2026") {
 			t.Errorf("piece %d date = %q, want 2026", i+1, get(tag.RecordingDate))
@@ -166,6 +169,153 @@ func TestSplitWritesPiecesAndTags(t *testing.T) {
 	}
 	if want := int64(6 * 44100); total != want {
 		t.Errorf("the pieces hold %d samples, the rip %d", total, want)
+	}
+}
+
+// A split into copy moves the rip's packets, a mix in one MP3 or Opus file being
+// divided without another lossy generation, and each piece is tagged as any is. A
+// rip no copy divides is refused before a piece is written, for its codec, for the
+// container a piece names, or for what one piece holds.
+func TestSplitCopiesTheRipsPackets(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	c := newOfflineClient(t)
+	copying := TranscodeSpec{Format: FormatCopy}
+	for ext, f := range map[string]TranscodeFormat{"mp3": FormatMP3, "opus": FormatOpus, "m4a": FormatAAC} {
+		t.Run(ext, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			rip := writeFile(t, dir, "rip."+ext, toneFile(t, c, f, "."+ext, 6000, 2, "The Mix"))
+			plan, err := c.PlanSplit(ctx, rip, []byte(splitSheet))
+			if err != nil {
+				t.Fatal(err)
+			}
+			outs := []string{filepath.Join(dir, "p", "1."+ext), filepath.Join(dir, "p", "2."+ext), filepath.Join(dir, "p", "3."+ext)}
+			res, err := c.Split(ctx, plan, outs, copying)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Warnings) != 0 {
+				t.Errorf("warnings = %+v, want none", res.Warnings)
+			}
+			var bytes int64
+			for i, title := range []string{"One", "Two", "Three"} {
+				a, _ := mustProbeFile(t, c, outs[i]).AudioStream()
+				if want := int64(2 * a.SampleRate); a.Samples != want {
+					t.Errorf("piece %d holds %d samples, want %d", i+1, a.Samples, want)
+				}
+				doc := parseOutput(t, outs[i])
+				for k, want := range map[tag.Key]string{tag.Title: title, tag.TrackNumber: strconv.Itoa(i + 1), tag.Album: "Test Album"} {
+					if v, _ := doc.Get(k); !slices.Equal(v, []string{want}) {
+						t.Errorf("piece %d %s = %q, want %q", i+1, k, v, want)
+					}
+				}
+				bytes += fileSize(outs[i])
+			}
+			// An encode at the presets' rates would be of another size.
+			if whole := fileSize(rip); bytes < whole*9/10 || bytes > whole*13/10 {
+				t.Errorf("the pieces are %d bytes of a %d byte rip, so they are no copies", bytes, whole)
+			}
+		})
+	}
+	dir := t.TempDir()
+	joined := toneFile(t, c, FormatMP3, ".mp3", 3000, 2, "")
+	for _, tc := range []struct{ name, rip, ext, want string }{
+		{"a FLAC", writeFile(t, dir, "rip.flac", toneFile(t, c, FormatFLAC, ".flac", 6000, 2, "")), "flac", "flac packets cannot be cut in place"},
+		{"an AAC into raw ADTS", writeFile(t, dir, "rip.m4a", toneFile(t, c, FormatAAC, ".m4a", 6000, 2, "")), "aac", "name a container that can, .m4a or .mka, or pass a format"},
+		{"an MP3 into Matroska", writeFile(t, dir, "rip.mp3", toneFile(t, c, FormatMP3, ".mp3", 6000, 2, "")), "mka", "cannot copy mp3 audio into a .mka file"},
+		{"a piece of two joined files", writeFile(t, dir, "book.mp3", slices.Concat(joined, joined)), "mp3", "piece 2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan, err := c.PlanSplit(ctx, tc.rip, []byte(splitSheet))
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := filepath.Join(dir, tc.name)
+			_, err = c.Split(ctx, plan, []string{filepath.Join(out, "1."+tc.ext), filepath.Join(out, "2."+tc.ext), filepath.Join(out, "3."+tc.ext)}, copying)
+			if !errors.Is(err, waxerr.ErrIncompatibleSpec) || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want a refusal with %q", err, tc.want)
+			}
+			if _, serr := os.Stat(out); !errors.Is(serr, fs.ErrNotExist) {
+				t.Errorf("the refused split left %s behind", out)
+			}
+		})
+	}
+}
+
+// A sheet states a position to 1/75 s, so its mark for where two joined files meet
+// lies up to that far off, and means the join: each piece is then one file, copied or
+// decoded to all of what it plays and no more. A mark further off is taken as it is.
+func TestSplitTakesTheJoinASheetMeans(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	c := newOfflineClient(t)
+	// The second starts at 2.005 s, 150.4 frames, and the third at 4.016 s, 301.2.
+	files := [][]byte{toneFileAt(t, c, FormatMP3, ".mp3", 2005, 1, 22050, "Ident"), toneFileAt(t, c, FormatMP3, ".mp3", 2011, 2, 44100, "A"), toneFileAt(t, c, FormatMP3, ".mp3", 2003, 2, 44100, "B")}
+	in := writeFile(t, dir, "book.mp3", slices.Concat(files...))
+	sheet := func(second, third string) []byte {
+		return []byte("FILE \"book.mp3\" MP3\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    INDEX 01 " + second + "\n  TRACK 03 AUDIO\n    INDEX 01 " + third + "\n")
+	}
+	l, err := c.engine().MeasureLength(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joins := l.Measured().Joins()
+	for _, marks := range [][2]string{{"00:02:00", "00:04:01"}, {"00:02:01", "00:04:02"}} {
+		plan, err := c.PlanSplit(ctx, in, sheet(marks[0], marks[1]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p := plan.Pieces; p[1].StartSample != joins[0] || p[0].EndSample != joins[0] || p[2].StartSample != joins[1] || p[1].EndSample != joins[1] {
+			t.Fatalf("marks %v: pieces %+v, want them to meet at the joins %v", marks, p, joins)
+		}
+		for ext, f := range map[string]TranscodeFormat{"mp3": FormatCopy, "wav": FormatWAV} {
+			outs := make([]string, 3)
+			for i := range outs {
+				outs[i] = filepath.Join(dir, ext, strconv.Itoa(i)+"."+ext)
+			}
+			res, err := c.Split(ctx, plan, outs, TranscodeSpec{Format: f})
+			if err != nil {
+				t.Fatalf("marks %v into %s: %v", marks, ext, err)
+			}
+			for _, w := range res.Warnings {
+				t.Errorf("marks %v into %s: %v: %s", marks, ext, w.Code, w.Detail)
+			}
+			for i, b := range files {
+				want, _ := mustProbeFile(t, c, writeFile(t, t.TempDir(), "alone.mp3", b)).AudioStream()
+				if got, _ := mustProbeFile(t, c, outs[i]).AudioStream(); got.Samples != want.Samples || got.SampleRate != want.SampleRate || got.Channels != want.Channels {
+					t.Errorf("marks %v into %s: piece %d is %d samples at %d Hz in %d channels, want the file's %d at %d in %d", marks, ext, i+1, got.Samples, got.SampleRate, got.Channels, want.Samples, want.SampleRate, want.Channels)
+				}
+			}
+		}
+	}
+	plan, err := c.PlanSplit(ctx, in, sheet("00:02:02", "00:04:01"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := plan.Pieces[1].StartSample; got != 22050/75*152 {
+		t.Errorf("a mark two frames off moved to %d", got)
+	}
+}
+
+// A ripper writes thirteen zeros for a disc that has no catalog number, which
+// name no release.
+func TestSplitTakesNoBarcodeFromAnEmptyCatalog(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	c := newOfflineClient(t)
+	plan, err := c.PlanSplit(ctx, splitRip(t, dir, "rip.wav"), []byte(strings.Replace(splitSheet, "0012345678905", "0000000000000", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := c.Split(ctx, plan, []string{filepath.Join(dir, "1.flac"), filepath.Join(dir, "2.flac"), filepath.Join(dir, "3.flac")}, TranscodeSpec{Format: FormatFLAC})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := parseOutput(t, res.Outputs[0]).Get(tag.Barcode); ok {
+		t.Errorf("BARCODE = %q, want none", v)
 	}
 }
 

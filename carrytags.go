@@ -18,7 +18,7 @@ import (
 // rather than the work, which WaxLabel's transfer excludes: its audio
 // (ReplayGain and R128 gains, encoder stamps and settings, an AcoustID
 // fingerprint, mp3gain's record, a FLAC channel mask) and the container an
-// earlier copy of it was in (ancestorStamp).
+// earlier copy of it was in (tag.Key.DescribesContainer).
 type ownAudio uint8
 
 const (
@@ -46,8 +46,9 @@ const (
 // family is dropped, since those values state a gain relative to a loudness
 // the head no longer delivers and a player honoring them would land off
 // target, and everything else of the audio's is restored, since it describes
-// packets that did not change. What names a container stays off every output
-// (ancestorStamp).
+// packets that did not change. What names a container stays off every output: on
+// the source it already tells of a file that is gone, as an MP4's brand does that
+// ffmpeg writes into the Ogg file it converts that to.
 //
 // dest is the path warnings name. It differs from outPath when the output is
 // staged for an exclusive publish, where outPath is a temp name the user never
@@ -624,7 +625,7 @@ func lyricTextDropNote(dropped int) string {
 // packets are the input's and those values still describe them exactly.
 // dropGains leaves the gain family out (gainFamily), for a copy whose
 // loudness the Opus header gain moved. What names a container is never put
-// back (ancestorStamp) and keeps the transfer's exclusion.
+// back (tag.Key.DescribesContainer) and keeps the transfer's exclusion.
 //
 // It returns the keys the written file holds (restored) and an item for each
 // it does not (lost), dropped for the reason the write gave: the output is
@@ -632,7 +633,7 @@ func lyricTextDropNote(dropped int) string {
 func restoreOwnAudio(ctx context.Context, doc *waxlabel.Document, path string, src *waxlabel.Document, report waxlabel.TransferReport, dropGains bool) (restored []string, lost []CarryItem, note string, err error) {
 	var keys []tag.Key
 	for _, it := range report.Items {
-		if it.Kind != waxlabel.TransferField || it.Disposition != waxlabel.Excluded || ancestorStamp(it.Key) {
+		if it.Kind != waxlabel.TransferField || it.Disposition != waxlabel.Excluded || it.Key.DescribesContainer() {
 			continue
 		}
 		if dropGains && gainFamily(it.Key) {
@@ -763,29 +764,4 @@ func restoreChannelMask(ctx context.Context, outPath string, mask []string) (boo
 	}
 	_, held := out.Get(channelMaskKey)
 	return held, nil
-}
-
-// ancestorStamp reports whether k, a key the transfer excludes, names the
-// container an earlier copy of the audio was in rather than the audio: an
-// MP4's brands, handler and vendor, Android's muxer version, and the
-// statistics mkvmerge and MakeMKV keep of a Matroska track. No container
-// stores them as tags of its own; ffmpeg writes them into whatever it converts
-// such a file to, so on the source they already describe a file that is gone,
-// and a packet copy into yet another container has nothing to restore them
-// for. WaxLabel exports no predicate that tells them from the stamps of the
-// audio, so the names are its own, listed (tag.Key.DescribesOwnAudio's
-// container and statistics names).
-func ancestorStamp(k tag.Key) bool {
-	switch k {
-	case "MAJOR_BRAND", "MINOR_VERSION", "COMPATIBLE_BRANDS", "HANDLER_NAME", "VENDOR_ID", "COM.ANDROID.VERSION":
-		return true
-	}
-	name, eng := strings.CutSuffix(string(k), "-ENG")
-	switch name {
-	case "BPS", "DURATION", "NUMBER_OF_FRAMES", "NUMBER_OF_BYTES":
-		return true
-	case "SOURCE_ID":
-		return eng
-	}
-	return strings.HasPrefix(name, "_STATISTICS_")
 }

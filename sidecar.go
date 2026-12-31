@@ -286,6 +286,13 @@ type SidecarHealth struct {
 	// it passes the proof: beside a live session it says that one has not
 	// passed it yet.
 	AttestationRefusals int
+	// ContextFailures counts the requests in a row the daemon refused a video's
+	// player context or stream token, a video's own verdict aside: 0 once one is
+	// served, at daemon scope, and from a daemon that predates the field. A
+	// session can answer the probe, and hold its streaming proof, and still serve
+	// no video, so a count that keeps growing beside an OK is the one sign of it
+	// here.
+	ContextFailures int
 	// RetryAfter is what is left of the cool-down failed launches or refused
 	// sessions opened, inside which the daemon refuses without launching
 	// again. Zero when none is open. A ping that failed carries the same wait
@@ -415,6 +422,7 @@ type sidecarHealthBody struct {
 	Keyed               *bool  `json:"keyed"`
 	LaunchFailures      int    `json:"consecutive_launch_failures"`
 	AttestationRefusals int    `json:"consecutive_attestation_refusals"`
+	ContextFailures     int    `json:"consecutive_player_context_failures"`
 	RetryAfterSeconds   int    `json:"retry_after_seconds"`
 }
 
@@ -467,6 +475,7 @@ func pingSidecar(ctx context.Context, client *http.Client, endpoint, apiKey stri
 		Keyed:               body.Keyed != nil && *body.Keyed,
 		LaunchFailures:      max(body.LaunchFailures, 0),
 		AttestationRefusals: body.AttestationRefusals,
+		ContextFailures:     body.ContextFailures,
 		RetryAfter:          time.Duration(max(body.RetryAfterSeconds, 0)) * time.Second,
 	}
 	if resp.StatusCode == http.StatusServiceUnavailable || h.Reason == sidecarPingReasonProbeFailed {

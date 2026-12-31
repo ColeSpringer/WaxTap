@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"unicode/utf8"
@@ -13,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/colespringer/waxtap/v3"
+	"github.com/colespringer/waxtap/v3/internal/media"
 )
 
 func newSplitCmd() *cobra.Command {
@@ -30,19 +33,23 @@ func newSplitCmd() *cobra.Command {
 		Long: "Cut one rip into a file per track at the sheet's INDEX 01 positions, exact\n" +
 			"to the CD frame (1/75 s). Pieces are named NN - Title.ext and tagged from\n" +
 			"the sheet (title, performer, track numbers, disc title as album, REM\n" +
-			"DATE/GENRE, CATALOG, ISRC), with the rip's own tags and cover art carried\n" +
-			"underneath, or, for a piece that is one song of a chained recording, that\n" +
-			"song's. Audio before the first track's INDEX 01 becomes 00 - Hidden Track\n" +
-			"rather than being folded into track 1 or dropped, unless it follows a data\n" +
-			"track in a FILE of its own, when it is that track's pregap and is skipped.\n" +
+			"DATE/GENRE, CATALOG as barcode, ISRC), with the rip's own tags and cover\n" +
+			"art carried underneath, or, for a piece that is one song of a chained\n" +
+			"recording, that song's. Audio before the first track's INDEX 01 becomes\n" +
+			"00 - Hidden Track rather than being folded into track 1 or dropped, unless\n" +
+			"it follows a data track in a FILE of its own, when it is that track's\n" +
+			"pregap and is skipped.\n" +
 			"A data track (TRACK 01 MODE1/2352 on a mixed-mode disc) is never written as\n" +
 			"audio: it is skipped with a note and the audio keeps the disc's own\n" +
 			"numbering. A sheet indexing its audio against several files is refused,\n" +
 			"since its tracks are already separate; a FILE holding no audio, as EAC and\n" +
 			"XLD write the data track, is not one of them.\n\n" +
 			"--cue names the sheet, defaulting to one beside the rip with the rip's own\n" +
-			"stem. A split always decodes, so --format names the encoder; it is\n" +
-			"inferred from the rip's extension only when that is a lossless one.",
+			"stem. --format names the encoder; a lossless rip keeps its own format\n" +
+			"without it. An MP3, Opus or AAC-LC rip is split by copying its packets\n" +
+			"unless --format names an encoder: nothing is decoded, and the pieces still\n" +
+			"meet to the sample. Any other rip needs --format, as does one with a piece\n" +
+			"that spans two joined files.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			env, err := setup(cmd)
@@ -77,9 +84,12 @@ func newSplitCmd() *cobra.Command {
 				return err
 			}
 
-			tf, err := splitFormat(format, rip)
+			tf, ext, err := splitFormat(cmd.Context(), env.client, format, rip)
 			if err != nil {
 				return err
+			}
+			if tf == waxtap.FormatCopy && (bitrate > 0 || bitDepth > 0) {
+				return usagef("--bitrate and --bit-depth set an encoder, and this split copies packets; pass --format with one, or drop them")
 			}
 			mc, err := collisionFor(cmd, collisionStr)
 			if err != nil {
@@ -102,7 +112,7 @@ func newSplitCmd() *cobra.Command {
 			}
 			outs := make([]string, len(plan.Pieces))
 			for i, p := range plan.Pieces {
-				out, _, cerr := resolveCollision(filepath.Join(outDir, pieceName(p)+"."+transcodeExt(tf)), mc)
+				out, _, cerr := resolveCollision(filepath.Join(outDir, pieceName(p)+"."+ext), mc)
 				if cerr != nil {
 					return cerr
 				}
@@ -139,7 +149,7 @@ func newSplitCmd() *cobra.Command {
 	}
 	f := cmd.Flags()
 	f.StringVar(&sheetPath, "cue", "", "CUE sheet to split by (default: the sheet beside the rip)")
-	f.StringVarP(&format, "format", "f", "", "output format: "+formatChoices(false)+formatSpellingNote)
+	f.StringVarP(&format, "format", "f", "", "output format: "+formatChoices(true)+formatSpellingNote)
 	bindBitrateFlag(f, &bitrate)
 	bindBitDepthFlag(f, &bitDepth)
 	f.StringVarP(&dir, "dir", "d", "", "output directory (default: the rip's own)")
@@ -147,27 +157,44 @@ func newSplitCmd() *cobra.Command {
 	return cmd
 }
 
-// splitFormat resolves the piece format: --format, else the rip's own extension
-// when that names a lossless encoder. A split always decodes the rip, so a
-// lossy rip has to say which generation it accepts rather than silently taking
-// another one.
-func splitFormat(format, rip string) (waxtap.TranscodeFormat, error) {
+// splitFormat resolves the format of a split's pieces and their extension:
+// --format, else the rip's own where that is a lossless one, by its extension or
+// by its codec, else copy for a lossy rip that packets divide. Any other lossy rip
+// has to say which encoder it goes through rather than silently losing a
+// generation to one.
+func splitFormat(ctx context.Context, client *waxtap.Client, format, rip string) (tf waxtap.TranscodeFormat, ext string, err error) {
 	if format != "" {
-		tf, err := parseTranscodeFormat(format)
-		if err != nil {
-			return 0, err
+		if tf, err = parseTranscodeFormat(format); err != nil || tf != waxtap.FormatCopy {
+			return tf, transcodeExt(tf), err
 		}
-		if tf == waxtap.FormatCopy {
-			return 0, usagef("a split decodes the rip; pass a real format such as flac")
+	} else if tf, err = parseTranscodeFormat(strings.TrimPrefix(filepath.Ext(rip), ".")); err == nil && tf != waxtap.FormatCopy && isLosslessFormat(tf) {
+		return tf, transcodeExt(tf), nil
+	}
+	probe, err := client.ProbeAudio(ctx, rip)
+	if err != nil {
+		return 0, "", err
+	}
+	if format == "" && !slices.Contains(media.CutFormats(), probe.Codec) {
+		// An ALAC image is an .m4a, whose extension says nothing of the codec.
+		if tf, err := parseTranscodeFormat(probe.Codec); err == nil && isLosslessFormat(tf) {
+			return tf, transcodeExt(tf), nil
 		}
-		return tf, nil
+		return 0, "", usagef("splitting %s audio re-encodes it; pass --format (flac loses nothing further)", probe.Codec)
 	}
-	ext := strings.TrimPrefix(filepath.Ext(rip), ".")
-	tf, err := parseTranscodeFormat(ext)
-	if err != nil || tf == waxtap.FormatCopy || !isLosslessFormat(tf) {
-		return 0, usagef("a split re-encodes the rip; pass --format (flac keeps a lossless rip lossless)")
+	return waxtap.FormatCopy, copyExt(rip, probe.Codec), nil
+}
+
+// copyExt is the extension a piece copied out of rip takes: the rip's own where
+// that names a container of its codec, but for raw ADTS, which states no trim and
+// so holds no exact cut, else the codec's usual one.
+func copyExt(rip, codec string) string {
+	ext := strings.ToLower(filepath.Ext(rip))
+	if ext == ".aac" || !slices.Contains(media.OutputContainerExts(), ext) || !media.ContainerAccepts(ext, codec) {
+		if exts := media.ContainersFor(codec); len(exts) > 0 {
+			ext = exts[0]
+		}
 	}
-	return tf, nil
+	return strings.TrimPrefix(ext, ".")
 }
 
 // sheetFileBase is the file name a sheet's FILE line points at. The sheet is a
@@ -309,6 +336,7 @@ func emitSplit(env *appEnv, plan *waxtap.SplitPlan, res *waxtap.SplitResult, she
 			TrackTotal    int              `json:"trackTotal"`
 			Pieces        []splitPieceJSON `json:"pieces"`
 			Skipped       []splitSkipJSON  `json:"skipped,omitempty"`
+			Transcoded    bool             `json:"transcoded"`
 			Warnings      []warningJSON    `json:"warnings,omitempty"`
 			Notes         []noteJSON       `json:"notes,omitempty"`
 		}{
@@ -323,7 +351,7 @@ func emitSplit(env *appEnv, plan *waxtap.SplitPlan, res *waxtap.SplitResult, she
 				DiscNumber: plan.Album.DiscNumber,
 				DiscTotal:  plan.Album.DiscTotal,
 			},
-			plan.TrackTotal, pieces, skips, warns, env.notesJSON(),
+			plan.TrackTotal, pieces, skips, res.Transcoded, warns, env.notesJSON(),
 		})
 	}
 	for _, w := range res.Warnings {
@@ -343,6 +371,9 @@ func emitSplit(env *appEnv, plan *waxtap.SplitPlan, res *waxtap.SplitResult, she
 	tracks := countOf(plan.TrackTotal, "track")
 	if written := plan.TrackCount(); written < plan.TrackTotal {
 		tracks = fmt.Sprintf("%d of %s", written, tracks)
+	}
+	if !res.Transcoded {
+		tracks += ", packets copied"
 	}
 	env.printf("Split:    %s by %s (%s)\n\n", displayPath(plan.Input), displayPath(sheetAt), tracks)
 	tw := tabwriter.NewWriter(env.out, 0, 2, 2, ' ', 0)

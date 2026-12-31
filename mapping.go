@@ -822,7 +822,11 @@ func warnInputDamage(em *emitter, pres pipeline.Result) {
 	if note := inputDamageNote(pres.SourceWarnings); note != "" {
 		em.warn(WarnInputDamage, note)
 	}
-	if note := inputNote(pres.SourceLoss.LeadNotes(pres.SourceNotes)); note != "" {
+	notes := pres.SourceNotes
+	if len(pres.SourceConverted) > 0 {
+		notes = slices.Concat(pres.SourceConverted, []string{"a cut usually comes in the format of the first joined stream it keeps"}, notes)
+	}
+	if note := inputNote(pres.SourceLoss.LeadNotes(notes)); note != "" {
 		em.warn(WarnInputNote, note)
 	}
 }
@@ -1012,28 +1016,24 @@ func warnGaplessDropped(em *emitter, pres pipeline.Result) {
 // warnCutDecoded reports a cut that would have copied packets and decoded
 // instead, into a lossy encoder. A lossless fallback (a FLAC or WavPack cut
 // is bit exact) says nothing, and a decode the request named (accurate
-// mode, a crossfade, a format the source was not in) never tried a copy, or was
-// declined one for the downmix it asked for.
+// mode, a crossfade, a format the source was not in) never tried a copy.
 func warnCutDecoded(em *emitter, pres pipeline.Result) {
-	if pres.CutDeclined == media.NotDeclined || pres.CutDeclined == media.DeclinedFold || pres.OutputCodec.IsLossless() {
+	if pres.CutDeclined == media.NotDeclined || pres.OutputCodec.IsLossless() {
 		return
 	}
-	var why string
 	fix := "a lossless --format loses nothing further, and --cut-mode copy refuses instead"
 	switch pres.CutDeclined {
-	case media.DeclinedCodec:
-		why = fmt.Sprintf("%s packets cannot be cut in place (%s can)", pres.SourceCodec, strings.Join(media.CutFormats(), " and "))
-	case media.DeclinedStreamStart:
-		why = "an HE-AAC packet cut must keep the stream start"
 	case media.DeclinedContainer:
-		why = "raw ADTS (.aac) cannot state the trims this cut needs"
 		fix = "name .m4a or .mka to copy the packets"
-	case media.DeclinedChained:
-		why = "it keeps more than one link of a chained stream (a radio recording's songs, each with its own headers), which no packet copy carries"
-	default:
-		why = "the packet copy declined this cut's shape (a span must hold a whole packet, and the packet walk must index the source)"
+	case media.DeclinedChained, media.DeclinedFormats, media.DeclinedJoined:
+		into := ""
+		if strings.EqualFold(filepath.Ext(pres.OutputPath), ".aac") {
+			into = " into .m4a or .mka" // raw ADTS states no trim, which a cut needs
+		}
+		fix = "a cut that keeps one of them alone copies its packets" + into + ", and a lossless --format loses nothing further"
 	}
-	em.warn(WarnCutDecoded, fmt.Sprintf("the cut decoded and re-encoded the audio as %s, a second lossy generation, because %s; %s", pres.OutputCodec, why, fix))
+	em.warn(WarnCutDecoded, fmt.Sprintf("the cut decoded and re-encoded the audio as %s, a second lossy generation, because %s; %s",
+		pres.OutputCodec, pres.CutDeclined.Cause(pres.SourceCodec), fix))
 }
 
 // warnCopyDecoded reports a source already in the codec the request named

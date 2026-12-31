@@ -150,17 +150,17 @@ func TestCarryTagsLeavesMP3GainsRecordOffAReEncode(t *testing.T) {
 
 // A packet copy puts back what describes the audio, which it did not touch,
 // and leaves off what names the container an earlier copy of it was in: the
-// statistics mkvmerge keeps of a Matroska track and an MP4's brand, which
-// ffmpeg writes into the Ogg file it converts either to. Matroska stores no
-// tag under a statistics name, so a copy into it used to report them put back
-// where the file held none.
+// statistics mkvmerge keeps of a Matroska track, an MP4's brand and the SDK that
+// wrote a WMA, all of which ffmpeg writes into the Ogg file it makes of one.
+// Matroska stores no tag under a statistics name, so a copy into it that put
+// them back would report tags the file does not hold.
 func TestCarryTagsRemuxLeavesAncestorStampsOff(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
 	in := toneFixture(t, c, dir, "in.opus", FormatOpus)
-	stamps := []string{"BPS", "DURATION", "NUMBER_OF_FRAMES", "NUMBER_OF_BYTES", "_STATISTICS_TAGS", "MAJOR_BRAND"}
+	stamps := []string{"BPS", "DURATION", "NUMBER_OF_FRAMES", "NUMBER_OF_BYTES", "_STATISTICS_TAGS", "MAJOR_BRAND", "WMFSDKVERSION"}
 	pairs := []string{"TITLE", "A Song", "REPLAYGAIN_TRACK_GAIN", "-3.00 dB", "ENCODER_OPTIONS", "--bitrate 96"}
 	for _, k := range stamps {
 		pairs = append(pairs, k, "1")
@@ -266,9 +266,15 @@ func TestCarryTagsCountsAChainedRipsLaterSongs(t *testing.T) {
 // is not "".
 func toneFile(t *testing.T, c *Client, f TranscodeFormat, ext string, ms, channels int, title string) []byte {
 	t.Helper()
+	return toneFileAt(t, c, f, ext, ms, channels, 44100, title)
+}
+
+// toneFileAt is toneFile at another sample rate.
+func toneFileAt(t *testing.T, c *Client, f TranscodeFormat, ext string, ms, channels, rate int, title string) []byte {
+	t.Helper()
 	ctx, dir := context.Background(), t.TempDir()
 	wav, out := filepath.Join(dir, "in.wav"), filepath.Join(dir, "out"+ext)
-	if err := os.WriteFile(wav, mediatest.ToneWAVMs(440, ms, channels, 44100), 0o644); err != nil {
+	if err := os.WriteFile(wav, mediatest.ToneWAVMs(440, ms, channels, rate), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := c.Process(ctx, ProcessRequest{Input: wav, ProcessSpec: ProcessSpec{Output: ToFile(out), Transcode: &TranscodeSpec{Format: f}}}); err != nil {
@@ -1106,72 +1112,57 @@ func TestCutOfAnUntaggedFileKeepsTheBooksChapters(t *testing.T) {
 	}
 }
 
-// What plays of joined files ends where the layout changes. The tags of a file
-// that does not play are not the output's, though the input ends with them, and
-// neither are two files' at once.
-func TestCarryTagsLeavesTheTagsOfWhatDoesNotPlay(t *testing.T) {
+// Files joined end to end play on whatever layout each is in, so their tags are
+// read as those of files that are alike: of the whole the one it ends with, where
+// it opens with none, and of a cut to one file that file's.
+func TestCarryTagsOfJoinedFilesOfSeveralLayouts(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	dir := t.TempDir()
 	c := newOfflineClient(t)
-	chapter := func(ext string, f TranscodeFormat, channels, rate int, title string) []byte {
-		wav, out := filepath.Join(dir, "in.wav"), filepath.Join(dir, "chapter"+ext)
-		if err := os.WriteFile(wav, mediatest.ToneWAV(440, 4, channels, rate), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := c.Process(ctx, ProcessRequest{Input: wav, ProcessSpec: ProcessSpec{Output: ToFile(out), Transcode: &TranscodeSpec{Format: f, Force: true}}}); err != nil {
-			t.Fatal(err)
-		}
-		b, err := os.ReadFile(out)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Remove(out); err != nil {
-			t.Fatal(err)
-		}
-		return slices.Concat(b, apev2Framed([2]string{"Title", title}, [2]string{"Track", title}))
-	}
 	for _, tc := range []struct {
 		name, ext      string
 		format         TranscodeFormat
-		channels, rate int // of the file that does not play
+		channels, rate int // of the last file
 	}{
 		{"MP3, then mono", ".mp3", FormatMP3, 1, 44100}, {"MP3, then 48 kHz", ".mp3", FormatMP3, 2, 48000},
 		{"ADTS, then mono", ".aac", FormatAAC, 1, 44100}, {"ADTS, then 48 kHz", ".aac", FormatAAC, 2, 48000},
 	} {
-		one, two, other := chapter(tc.ext, tc.format, 2, 44100, "1"), chapter(tc.ext, tc.format, 2, 44100, "2"), chapter(tc.ext, tc.format, tc.channels, tc.rate, "3")
-		for _, book := range []struct {
-			name  string
-			parts [][]byte
-			from  time.Duration // of a cut, 0 for none
-			title string
-		}{
-			{"one plays", [][]byte{one, other}, 0, "1"},
-			{"two play", [][]byte{one, two, other}, 0, "2"},
-			{"two play, cut to the second", [][]byte{one, two, other}, 4 * time.Second, "2"},
-		} {
-			t.Run(tc.name+", "+book.name, func(t *testing.T) {
-				dir := t.TempDir()
-				in := filepath.Join(dir, "book"+tc.ext)
-				if err := os.WriteFile(in, slices.Concat(book.parts...), 0o644); err != nil {
-					t.Fatal(err)
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			var book []byte
+			for i, title := range []string{"1", "2", "3"} {
+				channels, rate := 2, 44100
+				if i == 2 {
+					channels, rate = tc.channels, tc.rate
 				}
-				spec := ProcessSpec{Output: ToFile(filepath.Join(dir, "out.flac")), Transcode: &TranscodeSpec{Format: FormatFLAC}}
-				if book.from > 0 {
-					spec.Cut = &CutSpec{Ranges: []TimeRange{{Start: 0, End: book.from}}}
-				}
-				res, err := c.Process(ctx, ProcessRequest{Input: in, ProcessSpec: spec})
-				if err != nil {
-					t.Fatal(err)
-				}
-				doc := parseOutput(t, res.OutputPath)
+				book = slices.Concat(book, toneFileAt(t, c, tc.format, tc.ext, 2000, channels, rate, ""), apev2Framed([2]string{"Title", title}, [2]string{"Track", title}))
+			}
+			in := writeFile(t, dir, "book"+tc.ext, book)
+			flac := ProcessSpec{Transcode: &TranscodeSpec{Format: FormatFLAC}}
+			whole, err := c.Process(ctx, ProcessRequest{Input: in, ProcessSpec: ProcessSpec{Output: ToFile(filepath.Join(dir, "whole.flac")), Transcode: flac.Transcode}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// An ADTS file states no trim, so its encoder's padding plays too.
+			if d := parseOutput(t, whole.OutputPath).Properties().Duration(); (d - 6*time.Second).Abs() > 200*time.Millisecond {
+				t.Errorf("the whole plays %v, want all three files' 6 s", d)
+			}
+			if whole.TagCarry == nil || whole.TagCarry.JoinedTags != 2 || hasWarning(whole, WarnInputDamage) {
+				t.Errorf("TagCarry = %+v, warnings %+v; want two files' tags counted and no damage", whole.TagCarry, whole.Warnings)
+			}
+			second, third := whole.JoinedStreams[1].Start, whole.JoinedStreams[2].Start
+			for title, res := range map[string]*Result{
+				"3":   whole,
+				"2":   cutTo(t, c, in, filepath.Join(dir, "second.flac"), second, third, flac),
+				" 3 ": cutTo(t, c, in, filepath.Join(dir, "third.flac"), third, time.Minute, flac),
+			} {
 				for _, k := range []tag.Key{tag.Title, tag.TrackNumber} {
-					if v, _ := doc.Get(k); !slices.Equal(v, []string{book.title}) {
-						t.Errorf("%s = %q, want the last chapter that plays, %q", k, v, book.title)
+					if v, _ := parseOutput(t, res.OutputPath).Get(k); !slices.Equal(v, []string{strings.TrimSpace(title)}) {
+						t.Errorf("%s: %s = %q, want %q", filepath.Base(res.OutputPath), k, v, strings.TrimSpace(title))
 					}
 				}
-			})
-		}
+			}
+		})
 	}
 }
 
@@ -1344,40 +1335,30 @@ func TestResultListsEachStreamOnce(t *testing.T) {
 	}
 }
 
-// Chapters joined from downloads, one of which broke off: the lengths their
-// headers state are taken for the book's, so it ends before its last chapters do.
-// The run says that audio is missing, and each listed stream has an end. When the
-// engine plays such a book whole, this goes with media.Loss.BehindNote
-// (docs/deferred-work.md).
-func TestProcessSaysAJoinedBookDidNotPlayOut(t *testing.T) {
+// Chapters joined from downloads, one of which broke off, play to the last: the
+// broken one costs its own end, which the run tells as the damage it is, and each
+// is listed for what it plays.
+func TestProcessPlaysAJoinedBookPastABrokenChapter(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	dir := t.TempDir()
 	c := newOfflineClient(t)
-	chapter := toneFile(t, c, FormatMP3, ".mp3", 2000, 2, "")
-	for _, tc := range []struct {
-		name  string
-		short int // bytes the second chapter lacks
-	}{{"whole", 0}, {"cut-short", 3000}} {
-		t.Run(tc.name, func(t *testing.T) {
-			in := filepath.Join(dir, tc.name+".mp3")
-			if err := os.WriteFile(in, slices.Concat(chapter, chapter[:len(chapter)-tc.short], chapter), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			res, err := c.Process(ctx, ProcessRequest{Input: in, ProcessSpec: ProcessSpec{Output: ToFile(filepath.Join(dir, tc.name+".flac")), Transcode: &TranscodeSpec{Format: FormatFLAC}}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			const note = "the files joined into it state 4s of audio, and what they hold past that did not play"
-			if d := warningDetail(res, WarnInputDamage); strings.Contains(d, note) != (tc.short > 0) {
-				t.Errorf("input-damage = %q; the rest of the book told: want %v", d, tc.short > 0)
-			}
-			for _, s := range res.JoinedStreams {
-				if s.ByteEnd <= s.ByteStart || s.ByteEnd > fileSize(in) {
-					t.Errorf("a stream of bytes [%d, %d) in a file of %d", s.ByteStart, s.ByteEnd, fileSize(in))
-				}
-			}
-		})
+	chapter := toneFile(t, c, FormatMP3, ".mp3", 4000, 2, "")
+	broken := len(chapter) / 2
+	in := writeFile(t, dir, "book.mp3", slices.Concat(chapter, chapter[:broken], chapter))
+	res, err := c.Process(context.Background(), ProcessRequest{Input: in, ProcessSpec: ProcessSpec{Output: ToFile(filepath.Join(dir, "book.flac")), Transcode: &TranscodeSpec{Format: FormatFLAC}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const slack = 100 * time.Millisecond
+	if d := parseOutput(t, res.OutputPath).Properties().Duration(); (d - 10*time.Second).Abs() > slack {
+		t.Errorf("the book plays %v, want two chapters of 4 s and the 2 s left of the broken one", d)
+	}
+	got := res.JoinedStreams
+	if len(got) != 3 || got[1].ByteStart != int64(len(chapter)) || got[1].ByteEnd != int64(len(chapter)+broken) || (got[1].Duration-2*time.Second).Abs() > slack || (got[2].Duration-4*time.Second).Abs() > slack {
+		t.Errorf("JoinedStreams = %+v, want the three chapters, 4, 2 and 4 s long", got)
+	}
+	if d := warningDetail(res, WarnInputDamage); !strings.Contains(d, "but its file holds") {
+		t.Errorf("input-damage = %q, want the broken chapter's shortfall", d)
 	}
 }
 
