@@ -8,9 +8,10 @@ import (
 
 // ytInitialData is the subset of the watch page's ytInitialData that WaxTap
 // reads: the chapter markers, nested under the decorated player bar (the
-// renderer wraps a same-named renderer), and the engagement panels, one of
-// which is the description. The heatmap lives in a sibling markersMap entry
-// whose value has no chapters array, so it is skipped by selection.
+// renderer wraps a same-named renderer), the contents, which name the channel
+// under the player, and the engagement panels, one of which is the
+// description. The heatmap lives in a sibling markersMap entry whose value has
+// no chapters array, so it is skipped by selection.
 type ytInitialData struct {
 	PlayerOverlays struct {
 		PlayerOverlayRenderer struct {
@@ -26,10 +27,51 @@ type ytInitialData struct {
 		} `json:"playerOverlayRenderer"`
 	} `json:"playerOverlays"`
 
-	// EngagementPanels is held undecoded and read on its own (see
-	// descriptionPanel), so a shape this reader does not expect costs the
-	// Music card at most and never the chapters decoded beside it.
+	// Contents and EngagementPanels are held undecoded and read on their own
+	// (see pageOwner and descriptionPanel), so a shape this reader does not
+	// expect costs the credit or the Music card at most and never the chapters
+	// decoded beside them.
+	Contents         json.RawMessage `json:"contents"`
 	EngagementPanels json.RawMessage `json:"engagementPanels"`
+}
+
+// pageOwner returns the channel the page names under the player, each part ""
+// when raw, the page's contents, does not state it. A collaboration's block has
+// no title and opens a dialog of its channels instead, whose first is taken.
+func pageOwner(raw json.RawMessage) Credit {
+	var contents struct {
+		TwoColumnWatchNextResults struct {
+			Results struct {
+				Results struct {
+					Contents []struct {
+						VideoSecondaryInfoRenderer struct {
+							Owner struct {
+								VideoOwnerRenderer *struct {
+									Title              bylineText      `json:"title"`
+									NavigationEndpoint channelEndpoint `json:"navigationEndpoint"`
+								} `json:"videoOwnerRenderer"`
+							} `json:"owner"`
+						} `json:"videoSecondaryInfoRenderer"`
+					} `json:"contents"`
+				} `json:"results"`
+			} `json:"results"`
+		} `json:"twoColumnWatchNextResults"`
+	}
+	// An error leaves what was decoded, which is what the page states in the
+	// shape expected here.
+	_ = json.Unmarshal(raw, &contents)
+	for _, c := range contents.TwoColumnWatchNextResults.Results.Results.Contents {
+		owner := c.VideoSecondaryInfoRenderer.Owner.VideoOwnerRenderer
+		if owner == nil {
+			continue
+		}
+		name, id := owner.NavigationEndpoint.lead()
+		if name == "" {
+			name, id = owner.Title.channel()
+		}
+		return Credit{Author: name, ChannelID: id}
+	}
+	return Credit{}
 }
 
 // engagementPanel is one of the page's side panels. Only the description's
@@ -84,19 +126,24 @@ var initialDataMarkers = []string{"ytInitialData", `id="yt-initial-data"`}
 
 // parseWatchPageData reads what the watch page's ytInitialData adds to a
 // player response: the chapters, bounded by duration as buildChapters
-// describes, and the Music card, with hasCard false when the page shows no
-// card for exactly one song. Neither is in the /player response, so both are
-// reachable only when the watch page has been fetched.
+// describes, the credit, and the Music card, with hasCard false when the page
+// shows no card for exactly one song. None is in the /player response, so all
+// are reachable only when the watch page has been fetched.
+//
+// The credit is the channel the page names under the player, and zero when that
+// is uploaderID's. The IDs decide it: the page translates a channel's name to
+// the request's language, where the player states it as the channel does.
 //
 // It scans successive matches of each marker, since a match can be a decoy
 // assignment or a mention followed by script rather than data, and takes each
 // answer from the first object that carries its part of the page: the player
-// bar for the chapters (possibly none, e.g. a heatmap-only bar), the
-// description panel for the card. One object holds both, so a real page is
-// decoded once.
-func parseWatchPageData(body []byte, duration time.Duration) (chapters []Chapter, card musicCard, hasCard bool) {
+// bar for the chapters (possibly none, e.g. a heatmap-only bar), the owner for
+// the credit, the description panel for the card. One object holds them all, so
+// a real page is decoded once.
+func parseWatchPageData(body []byte, duration time.Duration, uploaderID string) (chapters []Chapter, credit Credit, card musicCard, hasCard bool) {
 	html := string(body)
 	var items []chapterItem
+	var owner Credit
 	foundBar, foundDescription := false, false
 	for _, marker := range initialDataMarkers {
 		for start := 0; !foundBar || !foundDescription; {
@@ -115,6 +162,9 @@ func parseWatchPageData(body []byte, duration time.Duration) (chapters []Chapter
 			if !foundBar && len(markersMap) > 0 {
 				items, foundBar = selectChapterItems(markersMap), true
 			}
+			if owner == (Credit{}) {
+				owner = pageOwner(data.Contents)
+			}
 			if foundDescription {
 				continue
 			}
@@ -124,5 +174,8 @@ func parseWatchPageData(body []byte, duration time.Duration) (chapters []Chapter
 			}
 		}
 	}
-	return buildChapters(items, duration), card, hasCard
+	if owner.Author != "" && owner.ChannelID != "" && uploaderID != "" && owner.ChannelID != uploaderID {
+		credit = owner
+	}
+	return buildChapters(items, duration), credit, card, hasCard
 }

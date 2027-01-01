@@ -1,6 +1,7 @@
 package waxtap
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -537,10 +538,10 @@ func isUpstreamDiagnostic(err error) bool {
 		isAvailabilityError(err)
 }
 
-// acquireWebContext builds a SABR transfer from an attested WEB player context.
-// Only provider failures start the provider cooldown.
-func (c *Client) acquireWebContext(ctx context.Context, req Request, id string, target format.Target, em *emitter, pinnedItag int) (*acquired, error) {
-	em.stage(StageExtracting)
+// extractWebContext asks the configured provider for a player context and keeps
+// its cooldown. Only the provider's own failures start one: the GVS tokens a
+// stream needs later come from a separate provider.
+func (c *Client) extractWebContext(ctx context.Context, id string) (*youtube.Extraction, error) {
 	ext, err := c.yt.ExtractWebContext(ctx, id)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -549,9 +550,16 @@ func (c *Client) acquireWebContext(ctx context.Context, req Request, id string, 
 		return nil, err
 	}
 	c.noteWebContextSuccess()
+	return ext, nil
+}
 
-	// Only player-context failures affect its cooldown. GVS token failures come
-	// from a separate provider.
+// acquireWebContext builds a SABR transfer from an attested WEB player context.
+func (c *Client) acquireWebContext(ctx context.Context, req Request, id string, target format.Target, em *emitter, pinnedItag int) (*acquired, error) {
+	em.stage(StageExtracting)
+	ext, err := c.extractWebContext(ctx, id)
+	if err != nil {
+		return nil, err
+	}
 	a, err := c.buildTransfer(ctx, req, id, target, ext, em, pinnedItag)
 	if err != nil {
 		return nil, err
@@ -1078,8 +1086,10 @@ func (c *Client) noteWebContextFailure(err error) {
 //
 // A verdict the context arm relayed describes the video, so it outranks a
 // lower-ranked chain failure exactly as attemptErrors.aggregate already prefers
-// one in acquireAndDownload. A rate-limited or cancelled chain error is never
-// replaced: both name something the caller must act on before anything else. A
+// one in acquireAndDownload, and a chain refusal of the client, such as a bot
+// check, which ranks with it but says nothing of the video. A rate-limited or
+// cancelled chain error is never replaced: both name something the caller must
+// act on before anything else. A
 // deadline is deliberately not on that list, so the two download paths agree:
 // aggregate lets a verdict outrank an expired sub-budget too, and the caller's
 // own context is checked at the call site.
@@ -1089,6 +1099,9 @@ func preferContextVerdict(chainErr, webCtxErr error) error {
 	}
 	if errors.Is(chainErr, ErrRateLimited) || errors.Is(chainErr, context.Canceled) {
 		return chainErr
+	}
+	if refusesVideo(webCtxErr) && !refusesVideo(chainErr) {
+		return webCtxErr
 	}
 	return waxerr.PreferErr(chainErr, webCtxErr)
 }
@@ -1682,8 +1695,8 @@ func (c *Client) streamProcessed(ctx context.Context, req Request, id string, em
 }
 
 // videoMetadataFor returns the requested result metadata, or nil when metadata
-// was not requested. Chapters are populated only when Request.FullMetadata ran
-// the watch-page pass that fills them.
+// was not requested. Chapters and the credit are populated only where the watch
+// page was read, by Request.FullMetadata's pass or by extraction itself.
 func videoMetadataFor(req Request, v *youtube.Video) *VideoMetadata {
 	if !req.IncludeMetadata || v == nil {
 		return nil
@@ -1691,6 +1704,7 @@ func videoMetadataFor(req Request, v *youtube.Video) *VideoMetadata {
 	return &VideoMetadata{
 		Author:       v.Author,
 		ChannelID:    v.ChannelID,
+		Credit:       v.Credit,
 		Duration:     v.Duration,
 		PublishDate:  v.PublishDate,
 		Description:  v.Description,
@@ -1704,27 +1718,28 @@ func videoMetadataFor(req Request, v *youtube.Video) *VideoMetadata {
 // watchPageMeta runs the watch-page metadata fetch under the extraction timeout.
 // It is the shared fetch behind applyFullMetadata (download) and fullMetadataPass
 // (Info), each of which keeps its own error policy.
-func (c *Client) watchPageMeta(ctx context.Context, id string) (youtube.WatchPageMeta, error) {
+func (c *Client) watchPageMeta(ctx context.Context, v *youtube.Video) (youtube.WatchPageMeta, error) {
 	mctx, cancel := withTimeout(ctx, c.opts.Timeouts.Extraction)
 	defer cancel()
-	return c.yt.WatchPageMetadata(mctx, id)
+	return c.yt.WatchPageMetadataFor(mctx, v)
 }
 
 // applyFullMetadata backfills the acquired video with watch-page chapters,
-// publish date, availability, and Music card when Request.FullMetadata is set. It runs after
-// a successful acquisition so an ingest gets full metadata in one call. It is
-// best-effort: a failure leaves the base metadata (a completed download is never
-// failed for an enrichment error). It is skipped without IncludeMetadata or
-// EmbedMetadata (nothing consumes the result), under NoFallback (which forbids
-// the watch page), and when extraction already scraped the watch page.
+// publish date, availability, credit, and Music card when Request.FullMetadata is
+// set. It runs after a successful acquisition so an ingest gets full metadata in
+// one call. It is best-effort: a failure leaves the base metadata (a completed
+// download is never failed for an enrichment error). It is skipped without
+// IncludeMetadata or EmbedMetadata (nothing consumes the result), under
+// NoFallback (which forbids the watch page), and when extraction already scraped
+// the watch page.
 func (c *Client) applyFullMetadata(ctx context.Context, req Request, a *acquired) {
 	if !req.FullMetadata || (!req.IncludeMetadata && !req.EmbedMetadata) || req.NoFallback || a == nil || a.video == nil {
 		return
 	}
 	if a.attempt == youtube.AttemptWatchPage {
-		return // chapters and availability were already filled during extraction
+		return // what the page adds was already filled during extraction
 	}
-	meta, err := c.watchPageMeta(ctx, a.video.ID)
+	meta, err := c.watchPageMeta(ctx, a.video)
 	if err != nil {
 		c.log.DebugContext(ctx, "full-metadata watch-page pass failed; keeping base metadata", "err", err)
 		return
@@ -1733,11 +1748,12 @@ func (c *Client) applyFullMetadata(ctx context.Context, req Request, a *acquired
 }
 
 // mergeWatchPageMeta merges a watch-page metadata pass into v. The pass backfills
-// what extraction left empty and never replaces it, so PublishDate, Chapters, and
-// Music are filled only when v carries none: a Music extraction found is the
-// description's, which states more than the page's card. Availability is
-// unconditional because this pass is its only source. It is shared by the
-// download and Info enrichment paths.
+// what extraction left empty and never replaces it, so PublishDate, Chapters,
+// Credit, and Music are filled only when v carries none: a Music extraction found
+// is the description's, which states more than the page's card. This pass is the
+// only source of Availability, which the page states beside its date: one behind
+// a bot check states neither, and leaves it unknown. It is shared by the download
+// and Info enrichment paths.
 func mergeWatchPageMeta(v *youtube.Video, meta youtube.WatchPageMeta) {
 	if v.PublishDate.IsZero() {
 		v.PublishDate = meta.PublishDate
@@ -1745,10 +1761,13 @@ func mergeWatchPageMeta(v *youtube.Video, meta youtube.WatchPageMeta) {
 	if len(v.Chapters) == 0 {
 		v.Chapters = meta.Chapters
 	}
+	v.Credit = cmp.Or(v.Credit, meta.Credit)
 	if v.Music == nil {
 		v.Music = meta.Music
 	}
-	v.Availability = youtube.AvailabilityFromUnlisted(meta.Unlisted)
+	if meta.Unlisted || !meta.PublishDate.IsZero() {
+		v.Availability = youtube.AvailabilityFromUnlisted(meta.Unlisted)
+	}
 }
 
 // loudnessTarget returns the target LUFS, or 0 when no loudness work is requested.

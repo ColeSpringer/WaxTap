@@ -489,8 +489,8 @@ type channelEndpoint struct {
 	BrowseEndpoint struct {
 		BrowseID string `json:"browseId"`
 	} `json:"browseEndpoint"`
-	// ShowDialogCommand is held undecoded and read on its own (see uploader), so
-	// a shape this reader does not expect costs a collaboration its uploader and
+	// ShowDialogCommand is held undecoded and read on its own (see lead), so a
+	// shape this reader does not expect costs a collaboration its channel and
 	// not the page.
 	ShowDialogCommand json.RawMessage `json:"showDialogCommand"`
 }
@@ -505,9 +505,11 @@ func (e channelEndpoint) channelID() string {
 	return ""
 }
 
-// uploader returns the name and ID of the first channel the endpoint's dialog
-// lists, a collaboration's uploader, or "" when it opens no such dialog.
-func (e channelEndpoint) uploader() (name, channelID string) {
+// lead returns the name and ID of the first channel the endpoint's dialog
+// lists, or "" when it opens no such dialog. That is a collaboration's
+// uploader, or the artist's own channel where a VEVO one uploaded. A listing's
+// dialog links the channel from the whole item, a watch page's from its title.
+func (e channelEndpoint) lead() (name, channelID string) {
 	if len(e.ShowDialogCommand) == 0 {
 		return "", ""
 	}
@@ -535,7 +537,8 @@ func (e channelEndpoint) uploader() (name, channelID string) {
 		return "", ""
 	}
 	first := channels[0].ListItemViewModel
-	return strings.TrimSpace(first.Title.Content), first.RendererContext.CommandContext.OnTap.InnertubeCommand.channelID()
+	return strings.TrimSpace(first.Title.Content),
+		cmp.Or(first.RendererContext.CommandContext.OnTap.InnertubeCommand.channelID(), first.Title.channelID())
 }
 
 // thumbnailBadge is one badge of a thumbnail overlay; the duration badge's
@@ -600,13 +603,13 @@ func (l *lockupViewModel) rows() (channel linkedText, info []string) {
 
 // channel returns the name and ID of the channel the lockup credits: its row's,
 // or where YouTube left the row off, its avatar's. A collaboration's row joins
-// its channels' names in the request's locale ("A and B") with no link, so its
-// uploader is read from the avatars' dialog. Names are trimmed, as the player
-// states them. Best-effort: what the lockup lacks is "", and so is a name only
+// its channels' names in the request's locale ("A and B") with no link, so the
+// first of them is read from the avatars' dialog. Names are trimmed, as the
+// player states them. Best-effort: what the lockup lacks is "", and so is a name only
 // the avatar has under an HL other than English.
 func (l *lockupViewModel) channel() (name, channelID string) {
 	image := l.Metadata.LockupMetadataViewModel.Image
-	if name, id := image.AvatarStackViewModel.RendererContext.CommandContext.OnTap.InnertubeCommand.uploader(); name != "" {
+	if name, id := image.AvatarStackViewModel.RendererContext.CommandContext.OnTap.InnertubeCommand.lead(); name != "" {
 		return name, id
 	}
 	avatar := image.DecoratedAvatarViewModel
@@ -829,11 +832,11 @@ type bylineText struct {
 
 // channel returns the name and ID of the channel the byline credits, each ""
 // when it states none. A collaboration's byline joins its channels' names and
-// opens their dialog instead of a channel, so its uploader is read from there.
+// opens their dialog instead of a channel, so the first is read from there.
 func (b bylineText) channel() (name, channelID string) {
 	name = b.SimpleText
 	for _, r := range b.Runs {
-		if first, id := r.NavigationEndpoint.uploader(); first != "" {
+		if first, id := r.NavigationEndpoint.lead(); first != "" {
 			return first, id
 		}
 		name += r.Text

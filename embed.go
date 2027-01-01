@@ -1,6 +1,7 @@
 package waxtap
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -255,8 +256,11 @@ const topicSuffix = " - Topic"
 // credit, a version), so the video's is not rewritten from it.
 //
 // The artists, album, and copyright line are the ones v.Music states. A video
-// that states none is credited to its channel, which is the best YouTube
-// offers, less the suffix of an auto-generated one.
+// that states none is credited to a channel, which is the best YouTube offers:
+// an auto-generated one less its suffix, since it is named for the artist
+// exactly where the artist's own can add to the name; else the one YouTube
+// credits (see Video.Credit), since a VEVO uploader runs the name together;
+// else the uploader.
 func tagsFor(v *youtube.Video) embedTags {
 	t := embedTags{title: v.Title, year: tagYear(v)}
 	if m := v.Music; m != nil {
@@ -266,7 +270,11 @@ func tagsFor(v *youtube.Video) embedTags {
 		t.artists, t.album, t.copyright = m.Artists, m.Album, m.Copyright
 		return t
 	}
-	t.artists = nonEmpty(strings.TrimSpace(strings.TrimSuffix(v.Author, topicSuffix)))
+	artist, topic := strings.CutSuffix(v.Author, topicSuffix)
+	if !topic {
+		artist = cmp.Or(v.Credit.Author, v.Author)
+	}
+	t.artists = nonEmpty(strings.TrimSpace(artist))
 	return t
 }
 

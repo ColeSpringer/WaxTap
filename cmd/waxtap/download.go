@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -1030,9 +1031,9 @@ func (df *downloadFlags) buildRequest(url, outPath string) (waxtap.Request, erro
 	} else {
 		spec.Output = outputFor(outPath, df.collision)
 	}
-	// Publish date, chapters, and the page's Music card come only from the
-	// watch-page pass, and both --embed-metadata and --write-info-json promise
-	// them.
+	// Publish date, chapters, the credit, and the page's Music card come only
+	// from the watch-page pass, and both --embed-metadata and --write-info-json
+	// promise them.
 	return waxtap.Request{
 		URL:          url,
 		Audio:        sel,
@@ -1238,7 +1239,8 @@ func (r *pathReserver) reserveOr(path string, mode collisionMode) (string, bool,
 // namingData gathers the template fields for a download. It fetches InfoBasic only
 // when needed: when the title is unknown (single video), the output extension
 // depends on the source (a copy/keep download), or the template references a
-// lookup-only field such as {itag}.
+// lookup-only field such as {itag}. It reads under the download's own
+// --no-fallback.
 func (env *appEnv) namingData(ctx context.Context, url string, df *downloadFlags, title, author string, index int) (templateData, error) {
 	id, err := youtube.ExtractVideoID(url)
 	if err != nil {
@@ -1257,8 +1259,8 @@ func (env *appEnv) namingData(ctx context.Context, url string, df *downloadFlags
 
 	// {itag} comes from the Info lookup below, and so does an {author} the
 	// listing did not name.
-	needLookup := strings.Contains(df.template, "{itag}") ||
-		td.Author == "" && strings.Contains(df.template, "{author}")
+	needAuthor := td.Author == "" && strings.Contains(df.template, "{author}")
+	needLookup := needAuthor || strings.Contains(df.template, "{itag}")
 	if td.Title != "" && extKnown && !needLookup {
 		return td, nil // all requested template fields are already known
 	}
@@ -1271,15 +1273,29 @@ func (env *appEnv) namingData(ctx context.Context, url string, df *downloadFlags
 	if err != nil {
 		return td, err
 	}
-	video, err := env.client.Info(ctx, url, waxtap.InfoBasic)
+	// A listing names the channel YouTube credits, which for a video on its own
+	// only the watch page does.
+	needCredit := needAuthor && !df.noFallback
+	var ropts []waxtap.ReadOption
+	if needCredit {
+		ropts = append(ropts, waxtap.WithFullMetadata())
+	}
+	if df.noFallback {
+		ropts = append(ropts, waxtap.WithNoFallback())
+	}
+	info, err := env.client.InfoResult(ctx, url, waxtap.InfoBasic, ropts...)
 	if err != nil {
 		return td, err
 	}
+	video := info.Video
 	if td.Title == "" {
 		td.Title = video.Title
 	}
 	if td.Author == "" {
-		td.Author = video.Author
+		td.Author = cmp.Or(video.Credit.Author, video.Author)
+	}
+	if needCredit && !info.FullMetadata {
+		env.note(noteCreditUnchecked, "the watch page of %s could not be read, so {author} is the uploader, %s; a run that reads it may name the file for another channel", id, video.Author)
 	}
 	if idx, serr := sel.Select(video.Formats, policy, waxtap.Target{}); serr == nil {
 		td.Itag = video.Formats[idx].Itag

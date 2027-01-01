@@ -72,7 +72,10 @@ an authored, minimized fixture; never commit them.
 | Player response shape changed | `youtube/playerresponse.go` |
 | Chapters missing under `--full` | `youtube/watchpagedata.go`, `youtube/chapters.go` |
 | An Art Track tagged with its artist alone (no album, copyright, or release year), or `music` gone from `info --json` | `youtube/music.go`: the description layout in `parseArtTrack` |
-| A music video's `music` gone from `info --json --full`, or there on some runs only | `youtube/music.go` `musicCard`: YouTube serves the description in two layouts (a card shelf, a details list) and each has its own reader; `youtube/watchpagedata.go` for where the page states `ytInitialData` |
+| A music video's `music` gone from `info --json --full`, or there on some runs only | `youtube/music.go` `musicCard`: YouTube serves the description in two layouts (a card shelf, a details list) and each has its own reader. The shelf is told by its cards' square `imageStyle`, which a places shelf's cards, the same type, do not have. `music` then drops a card the title, the channel, and the credit do not bear out; `youtube/watchpagedata.go` for where the page states `ytInitialData` |
+| A tag's artist, or `{author}` for a video on its own, reads "ArtistVEVO", or `credit` is gone from `info --json --full` | `pageOwner` in `youtube/watchpagedata.go`: the channel the page names under the player (`videoOwnerRenderer`), or the first in the dialog a collaboration opens (`lead` in `youtube/playlist_parse.go`). It is a credit only when its ID is not the uploader's, since the page translates channel names |
+| `publishDate` gone from `info --json --full` while `chapterCount` and `credit` are there | YouTube's bot check on the watch page: its player response reads `LOGIN_REQUIRED` and states no title, channel, date, or listing state, while the rest of the page is whole. `WatchPageMetadataFor` in `youtube/client.go` reads that rest against what `/player` said. 170 pages in 20 s, eight at a time, brought it on for some minutes on 2026-12-31; 100 at the default four did not |
+| An enriched entry's `Author` or `ChannelID` is not the uploader's | Intended: `refreshEntry` in `waxtap.go` keeps the channel the listing credits and takes one from the fetch only where the listing gave no name or no ID. The uploader is on the entry's `Video`. Where the two IDs match, the name is the player's: a listing can translate it ("t.A.T.u." for `tatu` under `--hl ja`) |
 | WEB audio stalls, truncates, or misdecodes | `youtube/internal/sabr` |
 | Cover art missing, small, or reported by `metadata-embed-failed` | `thumbnailCandidates` in `thumbnail.go`: the walk asks for each rung's plain `/vi/<id>/<name>.jpg` (keeping a listed `?v=`), since i.ytimg.com answers a signed resize or a `/vi_webp/` render as WebP or AVIF, and takes only a JPEG or PNG. Probes keep the listed frame (`sd2` for a Short whose ladder lists frame 2). `-v` logs the URL it embedded |
 | `Video.CoverURL` names a URL that is missing, not a JPEG, or shows bars | `youtube/cover.go`, and `internal/ytimg` for how a ladder URL maps to its plain rung and which rungs are 16:9. It trusts a listed rung's plain URL to exist, and `mqdefault` to exist for every video, which held for all 178 checked on four clients on 2026-12-24 |
@@ -442,6 +445,15 @@ renders.
 Player-context failures and GVS-token failures detected before delivery may
 fall back to the configured client chain. After delivery starts, token-refresh
 failures are terminal.
+
+`Info`, which `info`, `formats`, and a download's naming lookup read through,
+asks in the other order: the chain, then the player context, since a context
+costs the sidecar a page play (`extractForInfo` in `waxtap.go`). It asks only
+when the client was refused (a bot check, a token failure, the throttle's
+UNPLAYABLE "Video unavailable"), not for a video that is private, removed, or
+age-restricted, which a guest browser cannot open either. A failed context is
+named in the error and starts the cool-down a download's does. Enrichment never
+asks one: that would be a page play for every entry the throttle refuses.
 
 ### Player-context contract
 

@@ -351,6 +351,7 @@ type infoSidecarJSON struct {
 	resultJSON
 	Author          string        `json:"author,omitempty"`
 	ChannelID       string        `json:"channelId,omitempty"`
+	Credit          *creditJSON   `json:"credit,omitempty"`
 	DurationSeconds float64       `json:"durationSeconds,omitempty"`
 	PublishDate     string        `json:"publishDate,omitempty"`
 	Description     string        `json:"description,omitempty"`
@@ -365,6 +366,7 @@ func writeInfoSidecar(outputPath string, res *waxtap.Result) error {
 	if m := res.Metadata; m != nil {
 		doc.Author = m.Author
 		doc.ChannelID = m.ChannelID
+		doc.Credit = creditToJSON(m.Credit)
 		doc.DurationSeconds = m.Duration.Seconds()
 		doc.Description = m.Description
 		doc.Music = musicToJSON(m.Music)

@@ -1100,3 +1100,29 @@ func TestBatchItemRecordCarriesInputLoss(t *testing.T) {
 		}
 	}
 }
+
+// credit has one shape in info --json and the .info.json sidecar, beside the
+// uploader's author and channelId, and is absent from both where YouTube
+// credits the uploader.
+func TestJSONContractCredit(t *testing.T) {
+	credit := waxtap.Credit{Author: "Small Artist", ChannelID: "UCartist"}
+	docs := func(c waxtap.Credit) map[string]map[string]any {
+		return map[string]map[string]any{
+			"info":    infoJSON(t, &waxtap.Video{ID: "dummyVideo0", Author: "SmallArtistVEVO", ChannelID: "UCvevo", Credit: c}),
+			"sidecar": sidecarJSON(t, &waxtap.VideoMetadata{Author: "SmallArtistVEVO", ChannelID: "UCvevo", Credit: c}),
+		}
+	}
+	for name, doc := range docs(credit) {
+		if want := map[string]any{"author": "Small Artist", "channelId": "UCartist"}; !reflect.DeepEqual(doc["credit"], want) {
+			t.Errorf("%s: credit = %v, want %v", name, doc["credit"], want)
+		}
+		if doc["author"] != "SmallArtistVEVO" || doc["channelId"] != "UCvevo" {
+			t.Errorf("%s: channel = %v (%v), want the uploader's", name, doc["author"], doc["channelId"])
+		}
+	}
+	for name, doc := range docs(waxtap.Credit{}) {
+		if c, ok := doc["credit"]; ok {
+			t.Errorf("%s: credit = %v, want the key omitted", name, c)
+		}
+	}
+}

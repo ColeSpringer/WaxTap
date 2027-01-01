@@ -13,14 +13,25 @@ type Video struct {
 	ID        string        // YouTube video ID (canonical, stable identity anchor)
 	URL       string        // canonical watch URL (https://www.youtube.com/watch?v=<ID>)
 	Title     string        // video title
-	Author    string        // channel / uploader name
-	ChannelID string        // YouTube channel ID (canonical UC identity anchor)
+	Author    string        // name of the channel that uploaded it
+	ChannelID string        // that channel's ID (canonical UC identity anchor)
 	Duration  time.Duration // video duration, or 0 when unknown
 	// PublishDate is when the video was published, or zero when unknown. It is
 	// in the zone YouTube states it in, so its calendar date is the one the
 	// watch page shows; call UTC for the instant in UTC.
 	PublishDate time.Time
 	Description string // video description
+
+	// Credit is the channel YouTube credits the video to where that is not the
+	// one that uploaded it: the artist's own, for a music video from a VEVO or
+	// Topic channel. It is zero for any other video, and wherever no watch-page
+	// pass ran. Author and ChannelID are the uploader either way, so the name to
+	// show is cmp.Or(v.Credit.Author, v.Author).
+	//
+	// Its name is in the request's language where the channel has translated it,
+	// and Author is always as the channel wrote it. An artist can so go by two
+	// names across videos; ChannelID is the one to match on.
+	Credit Credit
 
 	// Thumbnails is the thumbnail ladder as YouTube lists it, largest listed
 	// area first. A WEB ladder's URLs can serve WebP or AVIF;
@@ -32,7 +43,8 @@ type Video struct {
 	// nil when it states none. An Art Track states it in its description,
 	// which every client returns. Another video can state it on the watch
 	// page's Music card, read only where a watch-page pass ran and only when
-	// the video's title and channel bear the card out; see [Music].
+	// the video's title and its channel or credit bear the card out; see
+	// [Music].
 	Music *Music
 
 	Formats []format.Format // candidate audio (and incidental video) formats
@@ -47,10 +59,16 @@ type Video struct {
 	LiveStatus LiveStatus
 	// Availability reports whether the video is publicly listed. It is set to
 	// AvailabilityPublic or AvailabilityUnlisted only on a watch-page metadata pass
-	// (the microformat that carries it is WEB-only); otherwise it is
-	// AvailabilityUnknown. Restricted states (private, members-only, geo-blocked,
+	// (the microformat that carries it is WEB-only) that YouTube answered without
+	// a bot check; otherwise it is AvailabilityUnknown. Restricted states (private, members-only, geo-blocked,
 	// removed, age-gated) surface as availability sentinels, not a Video.
 	Availability Availability
+}
+
+// Credit names a channel YouTube credits a video to.
+type Credit struct {
+	Author    string // the channel's name
+	ChannelID string // its UC ID
 }
 
 // watchURL is the canonical watch URL for a video ID, what Video.URL carries on
@@ -109,9 +127,9 @@ func (a Availability) String() string {
 	}
 }
 
-// AvailabilityFromUnlisted maps a watch-page microformat isUnlisted flag to the
-// listing state. It is called only after a watch-page pass has run, so the state
-// is determined (Public or Unlisted), never Unknown.
+// AvailabilityFromUnlisted maps a watch-page microformat's isUnlisted flag to
+// the listing state. It is for a page that carried a microformat: one without,
+// behind YouTube's bot check, leaves the state Unknown.
 func AvailabilityFromUnlisted(unlisted bool) Availability {
 	if unlisted {
 		return AvailabilityUnlisted

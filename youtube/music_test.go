@@ -309,10 +309,11 @@ func TestExtractWebContextReadsAnArtTrackDescription(t *testing.T) {
 }
 
 // musicShelf renders the structured description's Music shelf as the watch
-// page carries it: a card list marked by the MUSIC icon on its footer button,
-// one videoAttributeViewModel per song.
+// page carries it: a card list of one videoAttributeViewModel per song, each
+// with the square image style only songs have.
 func musicShelf(cards ...musicCard) string {
 	type viewModel struct {
+		ImageStyle        string `json:"imageStyle"`
 		Title             string `json:"title"`
 		Subtitle          string `json:"subtitle,omitempty"`
 		SecondarySubtitle struct {
@@ -321,7 +322,7 @@ func musicShelf(cards ...musicCard) string {
 	}
 	var cs []map[string]viewModel
 	for _, c := range cards {
-		vm := viewModel{Title: c.song, Subtitle: c.artist}
+		vm := viewModel{ImageStyle: "VIDEO_ATTRIBUTE_IMAGE_STYLE_SQUARE", Title: c.song, Subtitle: c.artist}
 		vm.SecondarySubtitle.Content = c.album
 		cs = append(cs, map[string]viewModel{"videoAttributeViewModel": vm})
 	}
@@ -331,8 +332,18 @@ func musicShelf(cards ...musicCard) string {
 	}
 	return `{"horizontalCardListRenderer":{"cards":` + string(b) +
 		`,"header":{"richListHeaderRenderer":{"title":{"simpleText":"Music"}}},` +
-		`"footerButton":{"buttonViewModel":{"iconName":"MUSIC"}}}}`
+		`"style":{"type":"HORIZONTAL_CARD_LIST_STYLE_TYPE_ENGAGEMENT_PANEL_SECTION"}}}`
 }
+
+// placesShelf is the "Featured places" shelf of a museum tour, trimmed: the
+// Music shelf's renderer and card type, with a place, its kind, and its rating
+// where a song, its artist, and its album would be, and no image style.
+const placesShelf = `{"horizontalCardListRenderer":{"cards":[{"videoAttributeViewModel":{` +
+	`"image":{"sources":[{"url":"https://lh3.googleusercontent.com/place=w320-h240-n-k-no"}]},` +
+	`"title":"Fixture Museum","subtitle":"Museum","secondarySubtitle":{"content":"4.6(78K)","attachmentRuns":[{"startIndex":3,"length":0}]},` +
+	`"orientation":"VIDEO_ATTRIBUTE_ORIENTATION_HORIZONTAL","sizingRule":"VIDEO_ATTRIBUTE_SIZING_RULE_RESPONSIVE",` +
+	`"secondarySubtitleA11yLabel":"4.6 stars, 78,252 reviews"}}],` +
+	`"header":{"richListHeaderRenderer":{"title":{"simpleText":"Featured places"}}}}}`
 
 // watchPageWith builds a watch page around the given structured-description
 // items, behind the same decoy assignment the real page can open with.
@@ -356,7 +367,7 @@ func watchPageWith(title, author, description string, items ...string) []byte {
 
 // parseMusicCard is the card half of parseWatchPageData.
 func parseMusicCard(body []byte) (musicCard, bool) {
-	_, card, ok := parseWatchPageData(body, 0)
+	_, _, card, ok := parseWatchPageData(body, 0, "")
 	return card, ok
 }
 
@@ -400,7 +411,7 @@ func TestParseWatchPageDataReadsBothPageShapes(t *testing.T) {
 		"a JSON script element": asElement(assigned),
 	} {
 		t.Run(name, func(t *testing.T) {
-			chapters, got, ok := parseWatchPageData(page, time.Minute)
+			chapters, _, got, ok := parseWatchPageData(page, time.Minute, "")
 			if len(chapters) != 1 || chapters[0].Title != "A" {
 				t.Errorf("chapters = %+v, want the page's one chapter", chapters)
 			}
@@ -417,11 +428,10 @@ func TestParseWatchPageDataReadsBothPageShapes(t *testing.T) {
 func TestParseWatchPageDataKeepsChaptersWhenTheDescriptionChangesShape(t *testing.T) {
 	card := musicCard{song: "Night Drive", artist: "Small Artist", album: "Night Drive EP"}
 	// A shelf of another kind whose card states its title as an object.
-	reshaped := `{"horizontalCardListRenderer":{"cards":[{"videoAttributeViewModel":{"title":{"content":"A Place"}}}],` +
-		`"footerButton":{"buttonViewModel":{"iconName":"PLACE"}}}}`
+	reshaped := strings.Replace(placesShelf, `"title":"Fixture Museum"`, `"title":{"content":"Fixture Museum"}`, 1)
 
 	t.Run("a reshaped sibling shelf leaves the chapters and the music card", func(t *testing.T) {
-		chapters, got, ok := parseWatchPageData(withChapters(watchPageWith("t", "a", "", reshaped, musicShelf(card))), time.Minute)
+		chapters, _, got, ok := parseWatchPageData(withChapters(watchPageWith("t", "a", "", reshaped, musicShelf(card))), time.Minute, "")
 		if len(chapters) != 1 {
 			t.Errorf("chapters = %+v, want the page's one chapter", chapters)
 		}
@@ -437,7 +447,7 @@ func TestParseWatchPageDataKeepsChaptersWhenTheDescriptionChangesShape(t *testin
 		if !json.Valid([]byte(page[strings.Index(page, `{"playerOverlays"`):strings.Index(page, `;</script><script>var ytInitialPlayerResponse`)])) {
 			t.Fatal("fixture: the reshaped object is not valid JSON")
 		}
-		chapters, _, ok := parseWatchPageData([]byte(page), time.Minute)
+		chapters, _, _, ok := parseWatchPageData([]byte(page), time.Minute, "")
 		if len(chapters) != 1 {
 			t.Errorf("chapters = %+v, want the page's one chapter", chapters)
 		}
@@ -553,9 +563,6 @@ func TestParseMusicCardReadsTheListLayout(t *testing.T) {
 func TestParseMusicCard(t *testing.T) {
 	one := musicCard{song: "Night Drive", artist: "Small Artist", album: "Night Drive EP"}
 	other := musicCard{song: "Other Song", artist: "Other Artist", album: "Other Album"}
-	// A shelf of the same renderer that is not the Music one.
-	unmarked := strings.Replace(musicShelf(one), `"iconName":"MUSIC"`, `"iconName":"SHOPPING_BAG"`, 1)
-
 	cases := []struct {
 		name   string
 		page   []byte
@@ -564,8 +571,8 @@ func TestParseMusicCard(t *testing.T) {
 	}{
 		{name: "one song", page: watchPageWith("t", "a", "", musicShelf(one)), want: one, wantOK: true},
 		{name: "several songs name no single one", page: watchPageWith("t", "a", "", musicShelf(one, other))},
-		{name: "a shelf without the music mark", page: watchPageWith("t", "a", "", unmarked)},
-		{name: "the music shelf after another shelf", page: watchPageWith("t", "a", "", unmarked, musicShelf(one)), want: one, wantOK: true},
+		{name: "a shelf of places", page: watchPageWith("t", "a", "", placesShelf)},
+		{name: "the music shelf after another shelf", page: watchPageWith("t", "a", "", placesShelf, musicShelf(one)), want: one, wantOK: true},
 		{name: "no shelf", page: watchPageWith("t", "a", "")},
 		{name: "no initial data", page: []byte("<html></html>")},
 		{name: "a page with chapters only", page: readFixture(t, "watch_page.html")},
@@ -591,6 +598,7 @@ func TestMusicCardCorroboration(t *testing.T) {
 		card   musicCard
 		title  string
 		author string
+		credit string
 		want   *Music
 	}{
 		{name: "the artist's own channel", card: card, title: "Night Drive (Official Video)", author: "Small Artist", want: want},
@@ -598,7 +606,23 @@ func TestMusicCardCorroboration(t *testing.T) {
 		{name: "a channel named with more words", card: card, title: "Night Drive", author: "Small Artist Official", want: want},
 		{name: "another channel whose title names the artist", card: card, title: "SMALL ARTIST - night drive [Fixture Release]", author: "Fixture Records", want: want},
 		{name: "punctuation and case do not matter", card: card, title: "small artist: “night drive”", author: "Uploads", want: want},
+		{
+			// The card joins its artists in the host language, so its line is
+			// neither in the title nor the channel's name.
+			name: "an artist line that names the credited channel among others", credit: "Small Artist", author: "SmallArtistVEVO", title: "Night Drive",
+			card: musicCard{song: "Night Drive", artist: "Small Artist und Guest Artist"},
+			want: &Music{Title: "Night Drive", Artists: []string{"Small Artist und Guest Artist"}, Source: MusicFromWatchPage},
+		},
+		{
+			name: "an accented name the channel and title write without", credit: "Ártist", author: "ArtistVEVO", title: "Artist (Fixture Group) - Night Drive",
+			card: musicCard{song: "Night Drive", artist: "Ártist"},
+			want: &Music{Title: "Night Drive", Artists: []string{"Ártist"}, Source: MusicFromWatchPage},
+		},
 
+		{name: "the same accented name with no credit", card: musicCard{song: "Night Drive", artist: "Ártist"}, title: "Artist (Fixture Group) - Night Drive", author: "ArtistVEVO"},
+		{name: "a credited channel the artist line does not name", card: musicCard{song: "Night Drive", artist: "Karaoke Fixtures"}, title: "Night Drive", author: "SmallArtistVEVO", credit: "Small Artist"},
+		{name: "the credit only inside a longer word", card: musicCard{song: "Night Drive", artist: "Smart Uploads"}, title: "Night Drive", author: "ArtVEVO", credit: "Art"},
+		{name: "a credited artist whose title does not name the song", card: card, title: "My trip to the coast", author: "SmallArtistVEVO", credit: "Small Artist"},
 		{name: "a title that does not name the song", card: card, title: "My trip to the coast", author: "Small Artist"},
 		{name: "a longer song title the video's does not hold", card: musicCard{song: "Night Drive (Live at the Fixture Hall)", artist: "Small Artist"}, title: "Small Artist - Night Drive (Live)", author: "Small Artist"},
 		{name: "a backing track by somebody else", card: musicCard{song: "Night Drive", artist: "Karaoke Fixtures", album: "Piano Instrumentals"}, title: "NIGHT DRIVE - Small Artist - cover by Someone", author: "Someone"},
@@ -610,7 +634,7 @@ func TestMusicCardCorroboration(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got := c.card.music(c.title, c.author)
+			got := c.card.music(c.title, c.author, c.credit)
 			if !reflect.DeepEqual(got, c.want) {
 				t.Fatalf("music = %+v, want %+v", got, c.want)
 			}
@@ -622,7 +646,7 @@ func TestMusicCardCorroboration(t *testing.T) {
 // names no release.
 func TestMusicCardDropsThePlaceholderAlbum(t *testing.T) {
 	card := musicCard{song: "Night Drive", artist: "Small Artist", album: "YouTube Content ID"}
-	got := card.music("Small Artist - Night Drive", "Small Artist")
+	got := card.music("Small Artist - Night Drive", "Small Artist", "")
 	if got == nil || got.Album != "" {
 		t.Fatalf("music = %+v, want the song and artist with no album", got)
 	}
@@ -648,6 +672,24 @@ func TestWatchPageMetadataReadsTheMusicCard(t *testing.T) {
 func TestWatchPageMetadataLeavesAnUncorroboratedCard(t *testing.T) {
 	page := watchPageWith("My trip to the coast", "Someone", "A vlog.",
 		musicShelf(musicCard{song: "Night Drive", artist: "Small Artist", album: "Night Drive EP"}))
+	c := newTestClient(roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return fixtureResp(http.StatusOK, page), nil
+	}))
+
+	meta, err := c.WatchPageMetadata(context.Background(), "dummyVideo0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.Music != nil {
+		t.Fatalf("Music = %+v, want nil", meta.Music)
+	}
+}
+
+// A place's card passes the title test as a song's does, its name and its kind
+// both being in the title of a video about it, so only the shelf's own mark
+// keeps it out of the tags.
+func TestWatchPageMetadataReadsNoMusicFromAPlacesShelf(t *testing.T) {
+	page := watchPageWith("Fixture Museum London: what is inside", "Someone", "A tour.", placesShelf)
 	c := newTestClient(roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return fixtureResp(http.StatusOK, page), nil
 	}))
@@ -706,7 +748,7 @@ func TestParseWatchPageDataReadsChaptersAndCardTogether(t *testing.T) {
 	page := string(watchPageWith("t", "a", "", musicShelf(card)))
 	page = strings.Replace(page, `{"engagementPanels":`, `{`+bar+`,"engagementPanels":`, 1)
 
-	chapters, got, ok := parseWatchPageData([]byte(page), time.Minute)
+	chapters, _, got, ok := parseWatchPageData([]byte(page), time.Minute, "")
 	if len(chapters) != 1 || chapters[0].Title != "A" || chapters[0].End != time.Minute {
 		t.Errorf("chapters = %+v, want the one chapter closed at the duration", chapters)
 	}

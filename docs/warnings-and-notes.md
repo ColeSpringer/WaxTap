@@ -46,6 +46,7 @@ object.
 | `concurrency-clamped` | `--concurrency` exceeded the maximum and was clamped |
 | `container-ext-mismatch` | an output extension WaxTap reads as no format does not match the source container, which was copied unchanged |
 | `cover-art-remuxed` | the source was remuxed, packets unchanged, into a container that can hold cover art |
+| `credit-unchecked` | the watch page could not be read, so `{author}` names the uploader, which for a music video need not be the channel YouTube credits |
 | `cue-data-track` | the CUE sheet's data track was skipped; the pieces keep the disc's numbering |
 | `cue-file-mismatch` | the CUE sheet names a different file than the rip being split |
 | `doctor-caveat` | a `doctor` check passed with a caveat; the detail says what it did not prove |

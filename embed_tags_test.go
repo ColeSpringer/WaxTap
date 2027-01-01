@@ -60,6 +60,28 @@ func TestTagsFor(t *testing.T) {
 			want: embedTags{title: "A Video", artists: []string{"Off - Topic Podcast"}},
 		},
 		{
+			// What the page credits is the artist's own channel, where the
+			// uploader is a label's.
+			name: "a VEVO upload is credited to the artist's channel",
+			v:    youtube.Video{Title: "A Video", Author: "SmallArtistVEVO", Credit: Credit{Author: "Small Artist", ChannelID: "UCartist"}},
+			want: embedTags{title: "A Video", artists: []string{"Small Artist"}},
+		},
+		{
+			// A Topic channel is named for the artist exactly; the artist's
+			// own channel need not be.
+			name: "a Topic channel's name over the credit",
+			v:    youtube.Video{Title: "Night Drive", Author: "Small Artist - Topic", Credit: Credit{Author: "Small Artist Official", ChannelID: "UCartist"}},
+			want: embedTags{title: "Night Drive", artists: []string{"Small Artist"}},
+		},
+		{
+			name: "what the video states over the credit",
+			v: youtube.Video{
+				Title: "Night Drive", Author: "SmallArtistVEVO", Credit: Credit{Author: "Small Artist", ChannelID: "UCartist"},
+				Music: &youtube.Music{Title: "Night Drive", Artists: []string{"Small Artist and Guest Artist"}, Source: youtube.MusicFromWatchPage},
+			},
+			want: embedTags{title: "Night Drive", artists: []string{"Small Artist and Guest Artist"}},
+		},
+		{
 			name: "no artist is written for a video with no channel name",
 			v:    youtube.Video{Title: "A Video"},
 			want: embedTags{title: "A Video"},
@@ -341,10 +363,11 @@ func TestMergeWatchPageMetaMusic(t *testing.T) {
 	})
 }
 
-func TestVideoMetadataForCarriesMusic(t *testing.T) {
+func TestVideoMetadataForCarriesMusicAndCredit(t *testing.T) {
 	m := &youtube.Music{Title: "Night Drive", Artists: []string{"Small Artist"}, Source: youtube.MusicFromDescription}
-	md := videoMetadataFor(Request{ProcessSpec: ProcessSpec{IncludeMetadata: true}}, &youtube.Video{Music: m})
-	if md == nil || md.Music != m {
-		t.Fatalf("Metadata = %+v, want it to carry the video's Music", md)
+	credit := Credit{Author: "Small Artist", ChannelID: "UCartist"}
+	md := videoMetadataFor(Request{ProcessSpec: ProcessSpec{IncludeMetadata: true}}, &youtube.Video{Author: "SmallArtistVEVO", Music: m, Credit: credit})
+	if md == nil || md.Music != m || md.Credit != credit || md.Author != "SmallArtistVEVO" {
+		t.Fatalf("Metadata = %+v, want it to carry the video's Music, credit, and uploader", md)
 	}
 }

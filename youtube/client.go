@@ -1,6 +1,7 @@
 package youtube
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -790,9 +791,9 @@ func (c *Client) extractFromWatchPage(ctx context.Context, videoID string) (*Ext
 	if err != nil {
 		return nil, err
 	}
-	// The watch page carries chapters and the Music card (in ytInitialData) and
-	// the availability microformat, so fill them now rather than re-fetching for
-	// WithFullMetadata.
+	// The watch page carries chapters, the credit, and the Music card (in
+	// ytInitialData) and the availability microformat, so fill them now rather
+	// than re-fetching for WithFullMetadata.
 	fillWatchPageEnrichment(video, body, pr)
 	ext := buildExtraction(video, profile, sess, raw, pr, AttemptWatchPage)
 	// The embedded response was issued for the player this page names, which
@@ -801,37 +802,44 @@ func (c *Client) extractFromWatchPage(ctx context.Context, videoID string) (*Ext
 	return ext, nil
 }
 
-// fillWatchPageEnrichment fills chapters, availability, and the Music card
-// into v from already-fetched watch-page HTML and its parsed player response.
-// The watch page is a WEB response, so its microformat determines availability;
-// publishDate was already set by toVideo from the same microformat, and so was
-// Music when the description states it, which the card never replaces.
+// fillWatchPageEnrichment fills chapters, availability, the credit, and the
+// Music card into v from already-fetched watch-page HTML and its parsed player
+// response. The watch page is a WEB response, so its microformat determines
+// availability; publishDate was already set by toVideo from the same
+// microformat, and so was Music when the description states it, which the card
+// never replaces.
 func fillWatchPageEnrichment(v *Video, body []byte, pr *playerResponse) {
-	chapters, card, hasCard := parseWatchPageData(body, v.Duration)
+	chapters, credit, card, hasCard := parseWatchPageData(body, v.Duration, v.ChannelID)
 	v.Chapters = chapters
+	v.Credit = credit
 	v.Availability = AvailabilityFromUnlisted(pr.Microformat.PlayerMicroformatRenderer.IsUnlisted)
 	if v.Music == nil && hasCard {
-		v.Music = card.music(v.Title, v.Author)
+		v.Music = card.music(v.Title, v.Author, credit.Author)
 	}
 }
 
 // WatchPageMeta is the metadata a watch-page fetch adds beyond a /player
 // response: the publish date and unlisted state from the WEB microformat, and the
-// chapters and Music card from ytInitialData.
+// chapters, credit, and Music card from ytInitialData.
 type WatchPageMeta struct {
 	PublishDate time.Time // zero when the page carried none
 	Chapters    []Chapter // nil when the video has no chapters
-	Unlisted    bool      // the video is unlisted (link-only)
+	// Unlisted says the video is unlisted (link-only). The page states it beside
+	// PublishDate, so false with no date is not an answer.
+	Unlisted bool
+	// Credit is the channel the page names under the player, zero when that is
+	// the one that uploaded the video or the page names none.
+	Credit Credit
 	// Music is the page's Music card, already held against the page's own
-	// title and channel, or nil when the page has no card for one song or the
-	// card is not borne out. It never restates the description: a caller
-	// keeps a Music the video already carries.
+	// title, channel, and credit, or nil when the page has no card for one
+	// song or the card is not borne out. It never restates the description: a
+	// caller keeps a Music the video already carries.
 	Music *Music
 }
 
 // WatchPageMetadata fetches the watch page for videoID and returns the metadata
-// only the WEB watch page carries: publish date, chapters, unlisted state, and
-// the Music card. It is the token-free enrichment behind
+// only the WEB watch page carries: publish date, chapters, unlisted state, the
+// credit, and the Music card. It is the token-free enrichment behind
 // waxtap.WithFullMetadata for extractions that did not already scrape the
 // watch page.
 //
@@ -839,25 +847,36 @@ type WatchPageMeta struct {
 // also returned, but callers treating enrichment as best-effort should keep the
 // base metadata when the context was not canceled.
 func (c *Client) WatchPageMetadata(ctx context.Context, videoID string) (WatchPageMeta, error) {
+	return c.WatchPageMetadataFor(ctx, &Video{ID: videoID})
+}
+
+// WatchPageMetadataFor is WatchPageMetadata for a video already extracted.
+//
+// YouTube can put the page's player response behind a bot check and serve the
+// rest of the page, which then states no publish date, title, channel, or
+// length of its own. The chapters, the credit, and the Music card are read
+// against v's there, and v is not changed.
+func (c *Client) WatchPageMetadataFor(ctx context.Context, v *Video) (WatchPageMeta, error) {
 	// The session is not reused after this one-shot fetch, so its visitorData is not
 	// learned back (unlike extractFromWatchPage, which resolves streams next).
-	body, _, err := c.fetchWatchPage(ctx, videoID)
+	body, _, err := c.fetchWatchPage(ctx, v.ID)
 	if err != nil {
 		return WatchPageMeta{}, err
 	}
 	pr, err := parseWatchPage(body)
 	if err != nil {
-		c.dumpArtifact(ctx, "watchpage-"+videoID+".html", body)
+		c.dumpArtifact(ctx, "watchpage-"+v.ID+".html", body)
 		return WatchPageMeta{}, &waxerr.ExtractionError{Stage: "watch-page-metadata", Cause: err}
 	}
 	meta := WatchPageMeta{
 		PublishDate: parseDate(pr.Microformat.PlayerMicroformatRenderer.PublishDate),
 		Unlisted:    pr.Microformat.PlayerMicroformatRenderer.IsUnlisted,
 	}
-	chapters, card, hasCard := parseWatchPageData(body, pr.duration())
-	meta.Chapters = chapters
+	page := pr.VideoDetails
+	chapters, credit, card, hasCard := parseWatchPageData(body, cmp.Or(pr.duration(), v.Duration), cmp.Or(page.ChannelID, v.ChannelID))
+	meta.Chapters, meta.Credit = chapters, credit
 	if hasCard {
-		meta.Music = card.music(pr.VideoDetails.Title, pr.VideoDetails.Author)
+		meta.Music = card.music(cmp.Or(page.Title, v.Title), cmp.Or(page.Author, v.Author), credit.Author)
 	}
 	return meta, nil
 }

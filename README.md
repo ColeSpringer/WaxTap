@@ -89,7 +89,11 @@ local file, `transcode` and `normalize` also a directory (`-r` recurses), and
   art, and `--cover-art square` crops off its bars: the pillars around an Art
   Track's release art, or the letterbox on a widescreen video with no HD
   thumbnail.
-  Tags come from the video and its page; nothing is looked up elsewhere.
+  Tags come from the video and its page; nothing is looked up elsewhere. The
+  artist is the one the video states for its track, else the channel YouTube
+  credits it to: "Artist", where the uploader is "ArtistVEVO". YouTube gives a
+  credited channel's name in the `--hl` language where the channel has
+  translated it.
   Processing a local file carries its tags, cover art, chapters, and lyrics to
   the output, those of a legacy tag the file's own tags lack included (an
   ID3v1 tag, or an ID3v2 tag ahead of a FLAC), and reports whatever the new
@@ -105,6 +109,9 @@ local file, `transcode` and `normalize` also a directory (`-r` recurses), and
   an earlier run fetched. `--concurrency`, `--sleep-interval`, `--max-items`,
   and `--max-downloads` pace and bound a run. `--output-template` names files
   from `{title}`, `{id}`, `{author}`, `{itag}`, `{ext}`, and `{index}`.
+  `{author}` is the channel YouTube credits, in a playlist or alone; for a
+  video on its own that takes one more request, and under `--no-fallback` it is
+  the uploader.
   `--collision fail|overwrite|auto-number|skip` settles an existing file and
   defaults to `fail`.
 - SponsorBlock: `--sponsorblock` removes `music_offtopic` segments. Other
@@ -123,9 +130,11 @@ local file, `transcode` and `normalize` also a directory (`-r` recurses), and
   ago"): the video came out on that UTC day or up to one `publishDatePrecision`
   earlier. A live or upcoming entry has no date, and under an `--hl` other than
   English none has. `--client web` gives the date YouTube states instead, in
-  any language. `channelId` belongs to the entry's `author`, except that
-  listing a channel puts that channel's ID on every entry, its VEVO uploads
-  included. A listing that `--max-items` or a failed page cut short carries a
+  any language. An entry's `author` and `channelId` are the channel the listing
+  credits, for a music video the artist's own where a VEVO or Topic channel
+  uploaded it, except that listing a channel puts that channel's ID on every
+  entry. `info --full --json` has the uploader as `author` and such a credit as
+  `credit`. A listing that `--max-items` or a failed page cut short carries a
   `continuation`, and `--continuation` lists on from it.
 
 ## Library
@@ -242,6 +251,10 @@ waxtap download <url> --client web \
   --session-url http://127.0.0.1:4416/session \
   --potoken-url http://127.0.0.1:4416/get_pot
 ```
+
+A download tries the player context first. `info`, `formats`, and the lookup that
+names a download ask the default clients first, and the context when YouTube
+refuses those, as it does with a bot check.
 
 Library callers wire the same sidecar through `NewSidecarPOTokenProvider`,
 `NewSidecarPlayerContextProvider`, and `NewSidecarSessionProvider`.

@@ -113,7 +113,7 @@ func newInfoCmd() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&showURLs, "show-url", false, "resolve and print the signed URL of the selected stream (sensitive, expires)")
 	cmd.Flags().BoolVar(&probe, "probe", false, "read the selected stream's headers for its rate, channels, and length")
-	cmd.Flags().BoolVar(&full, "full", false, "fetch full metadata (publish date, chapters, the page's Music card) via a token-free watch-page pass")
+	cmd.Flags().BoolVar(&full, "full", false, "fetch full metadata (publish date, chapters, the credited channel, the page's Music card) via a token-free watch-page pass")
 	cmd.Flags().StringVar(&channels, "channels", "stereo", "channel layout to prefer for 'Best audio': mono|stereo|surround|any")
 	cmd.Flags().IntVar(&itag, "itag", 0, "report an exact itag instead of the best audio")
 	cmd.Flags().StringVar(&codec, "codec", "", "report the best source matching a codec (hard filter)")
@@ -157,6 +157,9 @@ func renderInfoHuman(env *appEnv, info *waxtap.InfoResult, bestIdx int, bestErr 
 	v := info.Video
 	env.printf("Title:     %s\n", v.Title)
 	env.printf("Author:    %s\n", v.Author)
+	if v.Credit.Author != "" {
+		env.printf("Credit:    %s\n", v.Credit.Author)
+	}
 	renderMusic(env, v)
 	env.printf("Video ID:  %s\n", v.ID)
 	if info.Client != "" {
@@ -267,7 +270,8 @@ func emitInfoJSON(env *appEnv, info *waxtap.InfoResult, bestIdx int, bestErr err
 		// so the rate, channels, and length in its row are the stream's own
 		// rather than the listing's. Omitted when it did not.
 		Probed        bool          `json:"probed,omitempty"`
-		Music         *musicJSON    `json:"music,omitempty"` // omitted for a video that states no recording
+		Credit        *creditJSON   `json:"credit,omitempty"` // omitted where YouTube credits the uploader
+		Music         *musicJSON    `json:"music,omitempty"`  // omitted for a video that states no recording
 		ChapterCount  *int          `json:"chapterCount,omitempty"`
 		Chapters      []chapterJSON `json:"chapters,omitempty"`
 		Formats       []formatJSON  `json:"formats"`
@@ -296,10 +300,13 @@ func emitInfoJSON(env *appEnv, info *waxtap.InfoResult, bestIdx int, bestErr err
 		LiveStatus:   infoLiveStatus(v.LiveStatus),
 		Availability: infoAvailability(v.Availability),
 		// fullMetadata says whether the watch-page pass ran. It is the honest
-		// signal behind the three keys that depend on it: chapterCount below, and
-		// liveStatus/availability, which a consumer should not trust without it.
+		// signal behind the keys that depend on it: chapterCount below, credit,
+		// and liveStatus/availability, which a consumer should not trust without
+		// it. A page behind YouTube's bot check counts as run but states no date
+		// or availability, so there a missing publishDate is the sign.
 		FullMetadata: info.FullMetadata,
 		Probed:       info.Probed,
+		Credit:       creditToJSON(v.Credit),
 		Music:        musicToJSON(v.Music),
 		Chapters:     chaptersToJSON(v.Chapters),
 		Formats:      formats,
@@ -357,6 +364,21 @@ func renderMusic(env *appEnv, v *waxtap.Video) {
 	if !m.ReleaseDate.IsZero() {
 		env.printf("Released:  %s\n", m.ReleaseDate.Format("2006-01-02"))
 	}
+}
+
+// creditJSON is a Video's Credit in --json and the info sidecar.
+type creditJSON struct {
+	Author    string `json:"author"`
+	ChannelID string `json:"channelId"`
+}
+
+// creditToJSON returns nil for a zero Credit, so the key is omitted rather than
+// emitted empty.
+func creditToJSON(c waxtap.Credit) *creditJSON {
+	if c == (waxtap.Credit{}) {
+		return nil
+	}
+	return &creditJSON{Author: c.Author, ChannelID: c.ChannelID}
 }
 
 // musicJSON is a Video's Music in --json and the info sidecar. Every key but

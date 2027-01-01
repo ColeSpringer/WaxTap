@@ -71,7 +71,8 @@ type Options struct {
 	// attested /player streaming context (from an external attesting browser such
 	// as WaxSeal) that WaxTap streams Go-side. When set, WaxTap tries the WEB
 	// context first (even over a forced Client, whose chain stays the fallback)
-	// and falls back to the normal extraction chain on a context failure. The
+	// and falls back to the normal extraction chain on a context failure. Info
+	// and InfoResult ask in the other order, the chain first. The
 	// stream sends the context's own token; it needs a GVS PO-token provider too,
 	// to mint one when a context carries none and to replace one YouTube rejects.
 	// New rejects a configuration without one rather than failing each download.

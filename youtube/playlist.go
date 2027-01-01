@@ -51,12 +51,14 @@ func (p DatePrecision) String() string {
 type PlaylistEntry struct {
 	VideoID string // YouTube video ID
 	Title   string // entry title
-	// Author and ChannelID name the entry's channel, each "" when the listing
-	// did not. A listing credits a music video to the artist's own channel,
-	// where Video names the channel that uploaded it ("ArtistVEVO", "Artist -
-	// Topic"), and a collaboration to its uploader. Enumerating a channel by its
-	// link, handle, or ID puts that channel's ID on every entry, whoever Author
-	// names; its uploads playlist by a list ID does not.
+	// Author and ChannelID name the channel the listing credits, each "" when
+	// it names none, and stand when the entry is enriched. A listing credits a
+	// music video to the artist's own channel, where Video names the channel
+	// that uploaded it ("ArtistVEVO", "Artist - Topic"). It credits a
+	// collaboration to several, of which this is the first: the uploader, or the
+	// artist's own channel where a VEVO one uploaded. Enumerating a channel by
+	// its link, handle, or ID puts that channel's ID on every entry, whoever
+	// Author names; its uploads playlist by a list ID does not.
 	Author    string        // channel name
 	ChannelID string        // channel ID (UC)
 	Duration  time.Duration // video duration, or 0 when unknown
@@ -89,13 +91,15 @@ type PlaylistEntry struct {
 
 	// Video is the full metadata a per-entry Info call fetched for this entry:
 	// description, thumbnails, formats, and with a watch-page pass the publish
-	// date and chapters. Enumeration never sets it; the waxtap facade's Enrich
-	// fills it for each entry it refreshes and overlays the entry from it by one
-	// rule: a fetched Title, Author, ChannelID, Duration, or PublishDate
-	// replaces the listing's, and one the fetch left empty keeps the listing's.
-	// Only the ID an enumerated channel put on its entries stands. Video
-	// itself is what came back, unchanged, so where the two differ the entry
-	// holds the listing's value and Video the fetch's. Nil means the entry was
+	// date, chapters, and credit. Enumeration never sets it; the waxtap facade's
+	// Enrich fills it for each entry it refreshes and overlays the entry from it:
+	// a fetched Title, Duration, or PublishDate replaces the listing's, and one
+	// the fetch left empty keeps it. Author and ChannelID are the listing's when
+	// it gave both, but for the name of an uploader, which a listing can
+	// translate to the request's language and the fetch does not. Short of both
+	// the two are filled together, from Video.Credit or else from the uploader,
+	// though the ID an enumerated channel put on its entries stands. Video itself is what came back, unchanged, so the uploader
+	// is Video.Author whatever the entry says. Nil means the entry was
 	// not enriched, whether because enrichment was off, capped short of it,
 	// failed for it (see Playlist.Errors), or was canceled before reaching it,
 	// in which case the cancellation is the call's own error.

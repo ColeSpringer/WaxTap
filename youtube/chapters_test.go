@@ -7,7 +7,7 @@ import (
 
 // parseChapters is the chapter half of parseWatchPageData.
 func parseChapters(body []byte, duration time.Duration) []Chapter {
-	chapters, _, _ := parseWatchPageData(body, duration)
+	chapters, _, _, _ := parseWatchPageData(body, duration, "")
 	return chapters
 }
 

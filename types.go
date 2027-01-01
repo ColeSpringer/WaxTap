@@ -125,8 +125,9 @@ type (
 	// LiveStatus reports a video's live-broadcast state. On a Video from Info it is
 	// LiveNone or LiveWasLive; live/upcoming videos surface as error sentinels.
 	LiveStatus = youtube.LiveStatus
-	// Availability reports whether a video is publicly listed. It is set only when a
-	// watch-page metadata pass runs (see WithFullMetadata), else AvailabilityUnknown.
+	// Availability reports whether a video is publicly listed. It is set only where
+	// the watch page was read and stated it (see WithFullMetadata), else
+	// AvailabilityUnknown.
 	Availability = youtube.Availability
 	// DatePrecision is the unit a PlaylistEntry's PublishDate is known to.
 	DatePrecision = youtube.DatePrecision
@@ -136,6 +137,9 @@ type (
 	Music = youtube.Music
 	// MusicSource names the statement a Music was read from.
 	MusicSource = youtube.MusicSource
+	// Credit names a channel YouTube credits a video to. Video.Credit is zero
+	// unless that is another channel than the one that uploaded it.
+	Credit = youtube.Credit
 )
 
 // Link classification (package youtube). See [Classify].
@@ -298,8 +302,8 @@ type ProcessSpec struct {
 	// elsewhere. The title is the video's, or for an Art Track the one its
 	// description states, which is whole where YouTube cut the video's short.
 	// The artists, album, and copyright line are Video.Music's; a video with
-	// none is credited to its channel, less the " - Topic" suffix of an
-	// auto-generated one, and gets no album.
+	// none gets no album and is credited to its channel: an auto-generated one
+	// less its " - Topic" suffix, else Video.Credit's, else the uploader.
 	// The date is a year and no more: that of the release date Music states,
 	// else of its copyright line when that is no later than the upload (or
 	// the upload date is unknown), else of the upload. A caller that wants a
@@ -307,8 +311,8 @@ type ProcessSpec struct {
 	//
 	// On the default token-free path an Art Track is tagged in full, since its
 	// description states everything, and any other video gets title and artist
-	// only: the upload year, chapters, and the watch page's Music card need
-	// richer metadata (see FullMetadata).
+	// only, the artist being the uploader: the credit, the upload year, chapters,
+	// and the watch page's Music card need richer metadata (see FullMetadata).
 	EmbedMetadata bool
 }
 
@@ -333,9 +337,10 @@ type Request struct {
 	NoFallback bool
 
 	// FullMetadata runs a token-free watch-page pass during the download, adding
-	// the PublishDate and Chapters that the default /player client omits, and
-	// the Music the page's card states for a video whose description states
-	// none, so an ingest that needs them is one call instead of a separate
+	// the PublishDate and Chapters that the default /player client omits, the
+	// Credit of a video its artist's channel did not upload, and the Music the
+	// page's card states for a video whose description states none, so an ingest
+	// that needs them is one call instead of a separate
 	// Info(..., WithFullMetadata()) plus Download. It requires IncludeMetadata
 	// or EmbedMetadata, the two consumers of the enrichment, and feeds whichever
 	// is set: the fields reach Result.Metadata only with IncludeMetadata (which
@@ -806,23 +811,25 @@ type Result struct {
 // VideoMetadata contains optional YouTube metadata that is not stored directly
 // on Result.
 type VideoMetadata struct {
-	Author      string        // channel / uploader name
-	ChannelID   string        // YouTube channel ID (canonical UC identity anchor)
+	Author      string        // name of the channel that uploaded it
+	ChannelID   string        // that channel's ID (canonical UC identity anchor)
 	Duration    time.Duration // video duration, 0 if unknown
 	PublishDate time.Time     // publication date, zero if unknown
 	Description string        // video description
-	// Availability is the listing state. It is Public or Unlisted only when
-	// Request.FullMetadata ran the watch-page pass that determines it; otherwise
-	// AvailabilityUnknown.
+	// Credit is the channel YouTube credits the video to where that is not the
+	// uploader, as Video.Credit is. Like Availability and Chapters it comes from
+	// the watch page alone: zero unless Request.FullMetadata ran the pass that
+	// reads it, or extraction itself fell back to the page.
+	Credit Credit
+	// Availability is the listing state, Public or Unlisted where the watch page
+	// was read and stated it; otherwise AvailabilityUnknown.
 	Availability Availability
-	// Chapters are the video's chapter markers. They are populated only when
-	// Request.FullMetadata ran the watch-page pass (the default /player response
-	// omits them); nil otherwise.
+	// Chapters are the video's chapter markers, nil unless the watch page was
+	// read (the default /player response omits them).
 	Chapters []Chapter
 	// Music is what the video states about the recording it carries, nil when
 	// it states none. An Art Track's is always present; any other video's
-	// comes from the watch page's Music card, so only when Request.FullMetadata
-	// ran that pass.
+	// comes from the watch page's Music card, so only where the page was read.
 	Music   *Music
 	Formats []Format // full candidate audio (and incidental video) formats
 }
@@ -853,12 +860,13 @@ type EnumerateOptions struct {
 	// measured.
 	Continuation string
 	// Enrich refreshes entries with InfoBasic calls made at bounded concurrency.
-	// A successful call overlays its entry's title, author, channel ID,
-	// duration, and publish date with what it fetched, keeping a listing value
-	// where the fetch had none, and attaches the fetch as PlaylistEntry.Video,
-	// whose doc states the rule; a failed one is added to Playlist.Errors as an
-	// EnrichError naming the entry. The default clients fetch a date only with
-	// WithFullMetadata in EnrichOptions.
+	// A successful call overlays its entry's title, duration, and publish date
+	// with what it fetched, keeping a listing value where the fetch had none,
+	// and attaches the fetch as PlaylistEntry.Video, whose doc states the rule.
+	// The channel the listing credits stands, and the fetch fills it only where
+	// the listing did not give both its name and its ID. A failed call is added
+	// to Playlist.Errors as an EnrichError naming the entry. The default clients
+	// fetch a date only with WithFullMetadata in EnrichOptions.
 	//
 	// This is also where the metadata throttle is escaped: a session that has
 	// asked about enough videos is refused the rest, worded exactly like a
@@ -883,12 +891,15 @@ type EnumerateOptions struct {
 	MaxEnrich int
 	// EnrichOptions apply to each enrichment's Info call, as the same options
 	// do on Info at InfoBasic: WithFullMetadata adds the watch-page pass
-	// (publish date, chapters, availability) at one more fetch per entry, and
-	// WithNoFallback forbids that fetch along with the watch-page extraction
-	// fallback. Selection options are inert at InfoBasic. The pass is
-	// best-effort, as on Info; Video.Availability stays AvailabilityUnknown
-	// when it did not run, which tells a video without chapters or a date from
-	// a fetch that failed. It requires Enrich.
+	// (publish date, chapters, availability, credit) at one more fetch per
+	// entry, and WithNoFallback forbids that fetch along with the watch-page
+	// extraction fallback. Selection options are inert at InfoBasic. Unlike Info,
+	// enrichment never asks a PlayerContextProvider. The pass is
+	// best-effort, as on Info. A Video.Availability other than
+	// AvailabilityUnknown says the page was read in full, so what the Video lacks
+	// the video lacks. Unknown says the fetch failed or met YouTube's bot check,
+	// which withholds the date and the availability and nothing else. It requires
+	// Enrich.
 	EnrichOptions []ReadOption
 
 	// Skip omits entries whose video ID it matches while continuing to page, for an

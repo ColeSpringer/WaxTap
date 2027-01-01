@@ -193,7 +193,10 @@ const (
 	noteDoctorCaveat    noteCode = "doctor-caveat"
 	// noteCoverArtRemuxed reports that a source whose container cannot hold a
 	// picture was remuxed into its codec's own so the cover art could go in.
-	noteCoverArtRemuxed   noteCode = "cover-art-remuxed"
+	noteCoverArtRemuxed noteCode = "cover-art-remuxed"
+	// noteCreditUnchecked reports that an {author} names the uploader because the
+	// page that states the channel YouTube credits could not be read.
+	noteCreditUnchecked   noteCode = "credit-unchecked"
 	noteFlagInert         noteCode = "flag-inert"
 	noteForcedClientRisky noteCode = "forced-client-risky"
 	noteKeptOutput        noteCode = "kept-output"
@@ -226,6 +229,7 @@ var allNoteCodes = []noteCode{
 	noteCueFileMismatch,
 	noteDoctorCaveat,
 	noteCoverArtRemuxed,
+	noteCreditUnchecked,
 	noteFlagInert,
 	noteForcedClientRisky,
 	noteKeptOutput,

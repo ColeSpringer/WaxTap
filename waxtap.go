@@ -298,13 +298,15 @@ type InfoResult struct {
 	// itself.
 	ViaWatchPage bool
 	// FullMetadata reports that watch-page enrichment (PublishDate, Chapters,
-	// Availability, and the Music card) was populated, either by the opt-in
-	// WithFullMetadata pass or because the primary extraction already scraped the
-	// watch page (ViaWatchPage). This is a different axis from ViaWatchPage, which
+	// Availability, Credit, and the Music card) was populated, either by the
+	// opt-in WithFullMetadata pass or because the primary extraction already
+	// scraped the watch page (ViaWatchPage). This is a different axis from ViaWatchPage, which
 	// reports where the base metadata came from. When false, an empty Chapters
-	// slice or Unknown Availability means enrichment did not run, not that the
-	// video has none, and a nil Music means only that its description states no
-	// recording: the card was never looked for.
+	// slice, Unknown Availability, or zero Credit means enrichment did not run,
+	// not that the video has none, and a nil Music means only that its
+	// description states no recording: the card was never looked for. When true,
+	// Availability is still Unknown, and PublishDate what the client gave, for a
+	// page YouTube served behind its bot check, which states neither.
 	FullMetadata bool
 	// Probed reports that InfoProbe read the resolved best-audio stream's
 	// headers, so that row's sample rate, channels, and duration come from the
@@ -332,6 +334,7 @@ type ReadOption func(*readOptions)
 type readOptions struct {
 	noFallback   bool
 	fullMetadata bool
+	chainOnly    bool // ask no player context; see enrichEntries
 	sel          AudioSelector
 	layout       ChannelLayout
 	policy       SourcePolicy
@@ -339,7 +342,9 @@ type readOptions struct {
 
 // WithNoFallback prevents Info, InfoResult, and Resolve from falling back to
 // watch-page extraction. Request.NoFallback provides the same behavior for
-// Download and Stream.
+// Download and Stream. A configured player context is no fallback in that sense:
+// it is what such a download streams through, so Info and InfoResult still ask
+// it.
 func WithNoFallback() ReadOption {
 	return func(o *readOptions) { o.noFallback = true }
 }
@@ -392,15 +397,17 @@ func WithSourcePolicy(policy SourcePolicy) ReadOption {
 
 // WithFullMetadata makes Info and InfoResult run a token-free watch-page pass
 // that backfills PublishDate (when the primary client omitted it), Chapters,
-// Availability, and, for a video whose description states no recording, Music
-// from the page's Music card. The native clients leading the default chain
-// (VISIONOS, ANDROID_VR) omit these, so this is what makes them reliable across
-// clients. InfoResult.FullMetadata reports whether the data was populated.
+// Availability, the Credit of a video its artist's channel did not upload, and,
+// for a video whose description states no recording, Music from the page's Music
+// card. The native clients leading the default chain (VISIONOS, ANDROID_VR) omit
+// these, so this is what makes them reliable across clients.
+// InfoResult.FullMetadata reports whether the data was populated.
 //
 // It costs one extra HTTP request unless the primary extraction already scraped
 // the watch page (InfoResult.ViaWatchPage), in which case the data is already
 // present and no extra fetch runs. Enrichment is best-effort: a parse failure
-// leaves the fields zero/Unknown rather than failing the call. WithFullMetadata
+// leaves the fields zero/Unknown rather than failing the call, and so does a bot
+// check on the page for PublishDate and Availability alone. WithFullMetadata
 // is a no-op when combined with WithNoFallback, which forbids the watch page.
 func WithFullMetadata() ReadOption {
 	return func(o *readOptions) { o.fullMetadata = true }
@@ -447,6 +454,11 @@ func (c *Client) Info(ctx context.Context, url string, depth InfoDepth, opts ...
 // not serve bounded ranges.
 // The signed stream URLs themselves are not returned through Video; use Download
 // or Stream to fetch bytes.
+//
+// A configured Options.PlayerContextProvider is asked when YouTube refuses the
+// clients, as with a bot check, so a video Download would deliver through it
+// reads as well; InfoResult.Client is then WEB_CONTEXT. It is not asked for a
+// video that is itself refused (removed, private, or age-restricted, say).
 func (c *Client) InfoResult(ctx context.Context, url string, depth InfoDepth, opts ...ReadOption) (*InfoResult, error) {
 	id, err := youtube.ExtractVideoID(url)
 	if err != nil {
@@ -454,12 +466,7 @@ func (c *Client) InfoResult(ctx context.Context, url string, depth InfoDepth, op
 	}
 	ro := newReadOptions(opts)
 
-	if err := c.prepareExtraction(ctx); err != nil {
-		return nil, err
-	}
-	ectx, ecancel := withTimeout(ctx, c.opts.Timeouts.Extraction)
-	defer ecancel()
-	ext, err := c.yt.ExtractExcluding(ectx, id, watchPageSkip(ro.noFallback))
+	ext, err := c.extractForInfo(ctx, id, ro)
 	if err != nil {
 		return nil, err
 	}
@@ -467,8 +474,8 @@ func (c *Client) InfoResult(ctx context.Context, url string, depth InfoDepth, op
 	res := &InfoResult{Video: video, Client: ext.ClientName(), SubstitutedFrom: ext.SubstitutedFrom(), ViaWatchPage: ext.Attempt() == youtube.AttemptWatchPage, BestIndex: -1}
 	if res.ViaWatchPage {
 		// The primary extraction already scraped the watch page, so chapters,
-		// availability, publish date, and the Music card are already on the
-		// Video.
+		// availability, publish date, the credit, and the Music card are already
+		// on the Video.
 		res.FullMetadata = true
 	}
 	// The watch-page enrichment pass fills PublishDate/Chapters/Availability. It is
@@ -476,7 +483,7 @@ func (c *Client) InfoResult(ctx context.Context, url string, depth InfoDepth, op
 	// a no-op with NoFallback (which forbids the watch page) or when the data is
 	// already present.
 	if ro.fullMetadata && !ro.noFallback && !res.FullMetadata {
-		if err := c.fullMetadataPass(ctx, res, id); err != nil {
+		if err := c.fullMetadataPass(ctx, res); err != nil {
 			return nil, err
 		}
 	}
@@ -535,6 +542,56 @@ func (c *Client) InfoResult(ctx context.Context, url string, depth InfoDepth, op
 		}
 	}
 	return res, nil
+}
+
+// extractForInfo extracts a video for InfoResult: through the client chain, then
+// through a configured player context when the chain was refused.
+//
+// A download asks in the other order, since the context is what it streams
+// through. A read wants the metadata alone, which the chain gives in one request
+// where a context costs the sidecar's browser a page play.
+//
+// When both fail the error is the one acquire would return, with the provider's
+// failure named in it: Info has no warning to carry it on.
+func (c *Client) extractForInfo(ctx context.Context, id string, ro readOptions) (*youtube.Extraction, error) {
+	ext, err := c.extractChain(ctx, id, ro.noFallback)
+	if err == nil {
+		return ext, nil
+	}
+	if ro.chainOnly || ctx.Err() != nil || refusesVideo(err) || !c.yt.WebContextConfigured() || c.webContextCoolingDown() {
+		return nil, err
+	}
+	ext, webCtxErr := c.extractWebContext(ctx, id)
+	switch {
+	case webCtxErr == nil:
+		return ext, nil
+	case ctx.Err() != nil:
+		return nil, ctx.Err()
+	case ro.noFallback:
+		return nil, webCtxErr
+	case isAvailabilityError(webCtxErr):
+		return nil, preferContextVerdict(err, webCtxErr)
+	}
+	return nil, fmt.Errorf("%w; the web player-context failed too: %s", err, withAuthHint(webCtxErr.Error(), webCtxErr.Error()))
+}
+
+// extractChain extracts a video through the client chain and, unless noFallback,
+// the watch page.
+func (c *Client) extractChain(ctx context.Context, id string, noFallback bool) (*youtube.Extraction, error) {
+	if err := c.prepareExtraction(ctx); err != nil {
+		return nil, err
+	}
+	ectx, cancel := withTimeout(ctx, c.opts.Timeouts.Extraction)
+	defer cancel()
+	return c.yt.ExtractExcluding(ectx, id, watchPageSkip(noFallback))
+}
+
+// refusesVideo reports whether a chain failure is YouTube refusing the video,
+// which the sidecar's guest browser would only hear again, rather than the
+// client that asked. A bot check is of the second kind, and so can be an
+// UNPLAYABLE "Video unavailable" (see throttleShaped).
+func refusesVideo(err error) bool {
+	return isAvailabilityError(err) && !errors.Is(err, ErrLoginRequired) && !errors.Is(err, ErrNoAudioFormats) && !throttleShaped(err)
 }
 
 // rangedSource presents a download.RangeReader as a WaxFlow Source whose reads
@@ -650,11 +707,11 @@ func (c *Client) probeStaged(ctx context.Context, runner *media.Runner, src down
 
 // fullMetadataPass runs the token-free watch-page metadata fetch and merges
 // PublishDate (only if the primary client left it zero), Chapters,
-// Availability, and Music (only if the description stated none) onto the
+// Availability, Credit, and Music (only if the description stated none) onto the
 // extracted Video. Caller cancellation is fatal; any other failure is
 // best-effort and leaves the base metadata with FullMetadata false.
-func (c *Client) fullMetadataPass(ctx context.Context, res *InfoResult, id string) error {
-	meta, err := c.watchPageMeta(ctx, id)
+func (c *Client) fullMetadataPass(ctx context.Context, res *InfoResult) error {
+	meta, err := c.watchPageMeta(ctx, res.Video)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -691,13 +748,14 @@ func Classify(input string) (Link, error) { return youtube.Classify(input) }
 // archive cursor. A listing that MaxItems or a failed page ended short returns
 // Playlist.Continuation, and EnumerateOptions.Continuation resumes it in a
 // later call; a context deadline that runs out after the first page is such a
-// failure, so what was listed comes back with it. With Enrich set, InfoBasic calls refresh entries at bounded
-// concurrency, MaxEnrich caps how many from the front, and EnrichOptions shape
-// each call. A successful call overlays its entry's title, author, channel ID,
-// duration, and publish date with what it fetched, keeping a listing value where
-// the fetch had none, and attaches the fetched metadata as PlaylistEntry.Video,
-// whose doc states the rule; item-level failures are added to Playlist.Errors as
-// EnrichError values.
+// failure, so what was listed comes back with it. With Enrich set, InfoBasic
+// calls refresh entries at bounded concurrency, MaxEnrich caps how many from the
+// front, and EnrichOptions shape each call. A successful call overlays its
+// entry's title, duration, and publish date with what it fetched, keeping a
+// listing value where the fetch had none, fills the channel only where the
+// listing did not name it in full, and attaches the fetched metadata as
+// PlaylistEntry.Video, whose doc states the rule; item-level failures are added
+// to Playlist.Errors as EnrichError values.
 func (c *Client) Enumerate(ctx context.Context, url string, opts EnumerateOptions) (*Playlist, error) {
 	if opts.MaxItems < 0 {
 		return nil, configErr("Enumerate: MaxItems must be >= 0, got %d", opts.MaxItems)
@@ -889,6 +947,9 @@ func (c *Client) enrichEntries(ctx context.Context, pl *Playlist, opts Enumerate
 	}
 	total := len(all)
 	onProgress := opts.OnEnrichProgress
+	// No player context: it would play a page in the sidecar's browser for every
+	// entry the throttle refuses, which a rotation answers in one request each.
+	readOpts := append(slices.Clip(opts.EnrichOptions), func(o *readOptions) { o.chainOnly = true })
 
 	var progressMu sync.Mutex
 	progressDone := 0
@@ -928,7 +989,7 @@ func (c *Client) enrichEntries(ctx context.Context, pl *Playlist, opts Enumerate
 			}
 			sem <- struct{}{}
 			wg.Go(func() {
-				v, err := c.Info(ctx, pl.Entries[i].VideoID, InfoBasic, opts.EnrichOptions...)
+				v, err := c.Info(ctx, pl.Entries[i].VideoID, InfoBasic, readOpts...)
 				// The slot covers the request alone, so a slow progress callback
 				// cannot occupy it. progressMu stays separate from the failure lock.
 				<-sem
@@ -975,18 +1036,31 @@ func (c *Client) enrichEntries(ctx context.Context, pl *Playlist, opts Enumerate
 }
 
 // refreshEntry overlays what an enrichment fetched onto its listing entry, by
-// the rule PlaylistEntry.Video documents: a fetched title, author, channel ID,
-// duration, or publish date wins, and an empty one keeps the listing's. A
-// channel feed's entries keep the ID they were stamped with, since an artist's
-// feed lists what the artist's VEVO channel uploaded. v is the fetched Video,
+// the rule PlaylistEntry.Video documents: a fetched title, duration, or publish
+// date wins, and an empty one keeps the listing's. v is the fetched Video,
 // never nil, and is attached unchanged.
+//
+// The channel is the other way round. A listing credits a music video to the
+// artist's own channel, which v names only where a watch-page pass ran, while
+// the uploader stays on v for whoever wants it. So a listed name and ID stand,
+// and a pair the listing left incomplete is filled from one channel of v's, the
+// credited one first. A channel feed's entries keep the ID they were stamped
+// with even then, since an artist's feed lists what the artist's VEVO channel
+// uploaded. Where the listing credits the uploader, v names the same channel,
+// and as the channel wrote it: a listing can translate the name to the request's
+// language.
 func refreshEntry(e *PlaylistEntry, v *Video, channelFeed bool) {
 	e.Video = v
 	e.Title = cmp.Or(v.Title, e.Title)
-	e.Author = cmp.Or(v.Author, e.Author)
 	e.Duration = cmp.Or(v.Duration, e.Duration)
-	if !channelFeed {
-		e.ChannelID = cmp.Or(v.ChannelID, e.ChannelID)
+	if e.ChannelID != "" && e.ChannelID == v.ChannelID {
+		e.Author = cmp.Or(v.Author, e.Author)
+	} else if e.Author == "" || e.ChannelID == "" {
+		c := cmp.Or(v.Credit, Credit{Author: v.Author, ChannelID: v.ChannelID})
+		e.Author = cmp.Or(c.Author, e.Author)
+		if !channelFeed {
+			e.ChannelID = cmp.Or(c.ChannelID, e.ChannelID)
+		}
 	}
 	// YouTube states a date as a timestamp, where the listing gave an age.
 	if !v.PublishDate.IsZero() {

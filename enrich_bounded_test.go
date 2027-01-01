@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/colespringer/waxtap/v3/potoken"
 	"github.com/colespringer/waxtap/v3/waxerr"
 )
 
@@ -85,12 +86,12 @@ func enrichOKPlayerJSON(id string) string {
 // UNPLAYABLE "Video unavailable" shape, and a rotation (a fresh homepage
 // bootstrap) resets that budget.
 type enrichWorld struct {
-	mu             sync.Mutex
-	window         int               // player answers per identity before the throttle; 0 = unlimited
-	verdicts       map[string]string // videoID -> player JSON that overrides the OK answer
-	serveWatchPage bool              // answer /watch with enrichWatchPage rather than a 404
-	browse         string            // the first browse page; "" serves enrichBrowseJSON
-	onPlayer       func(id string)   // called under mu as each player request arrives
+	mu        sync.Mutex
+	window    int               // player answers per identity before the throttle; 0 = unlimited
+	verdicts  map[string]string // videoID -> player JSON that overrides the OK answer
+	watchPage string            // what /watch answers; "" is a 404
+	browse    string            // the first browse page; "" serves enrichBrowseJSON
+	onPlayer  func(id string)   // called under mu as each player request arrives
 
 	homepageHits int
 	askedByVD    map[string]int
@@ -142,8 +143,8 @@ func (w *enrichWorld) roundTrip(t *testing.T) rotationRT {
 			return rotResp(http.StatusOK, enrichOKPlayerJSON(id)), nil
 		case r.URL.Path == "/watch":
 			w.watchAsked = append(w.watchAsked, r.URL.Query().Get("v"))
-			if w.serveWatchPage {
-				return rotResp(http.StatusOK, enrichWatchPage), nil
+			if w.watchPage != "" {
+				return rotResp(http.StatusOK, w.watchPage), nil
 			}
 			return rotResp(http.StatusNotFound, ""), nil
 		}
@@ -346,7 +347,7 @@ func TestEnumerateEnrich_FailuresNameTheirEntry(t *testing.T) {
 // EnrichOptions reach each entry's Info call: WithFullMetadata runs the
 // watch-page pass, and only for the entries inside the budget.
 func TestEnumerateEnrich_ForwardsReadOptions(t *testing.T) {
-	w := &enrichWorld{serveWatchPage: true}
+	w := &enrichWorld{watchPage: enrichWatchPage}
 	c := enrichClient(t, w)
 
 	pl, err := c.Enumerate(context.Background(), enrichPlaylistURL, EnumerateOptions{
@@ -575,8 +576,8 @@ func TestEnumerate_RejectsAnotherPlaylistsContinuation(t *testing.T) {
 
 // A listing credits a music video to the artist's own channel, where the player
 // names the one that uploaded it ("ArtistVEVO", "Artist - Topic"). An enriched
-// entry takes the name and the ID both from the fetch. An artist's channel feed
-// lists those uploads too, and there every entry keeps the channel asked for.
+// entry keeps the credit, in a playlist and in the artist's channel feed alike,
+// and its Video names the uploader.
 func TestEnumerateEnrich_ChannelOfAMusicVideo(t *testing.T) {
 	const (
 		artist   = "UCbbbbbbbbbbbbbbbbbbbbbb"
@@ -594,27 +595,74 @@ func TestEnumerateEnrich_ChannelOfAMusicVideo(t *testing.T) {
 			}}}}
 		]}}]}}}}]}}
 	}`
-	for _, tc := range []struct {
-		name, url, enriched string
-	}{
-		{"playlist", enrichPlaylistURL, uploader},
-		{"channel feed", "https://www.youtube.com/channel/" + artist, artist},
+	for name, url := range map[string]string{
+		"playlist":     enrichPlaylistURL,
+		"channel feed": "https://www.youtube.com/channel/" + artist,
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			c := enrichClient(t, &enrichWorld{browse: browse})
 			for _, enrich := range []bool{false, true} {
-				pl, err := c.Enumerate(context.Background(), tc.url, EnumerateOptions{Enrich: enrich})
+				pl, err := c.Enumerate(context.Background(), url, EnumerateOptions{Enrich: enrich})
 				if err != nil {
 					t.Fatal(err)
 				}
-				author, channel := "Artist A", artist
-				if enrich {
-					author, channel = "Enriched Author", tc.enriched
+				e := pl.Entries[0]
+				if e.Author != "Artist A" || e.ChannelID != artist {
+					t.Errorf("Enrich %v: channel = %q (%s), want the listing's", enrich, e.Author, e.ChannelID)
 				}
-				if e := pl.Entries[0]; e.Author != author || e.ChannelID != channel {
-					t.Errorf("Enrich %v: channel = %q (%s), want %q (%s)", enrich, e.Author, e.ChannelID, author, channel)
+				if enrich && (e.Title != "Enriched aaaaaaaaaaa" || e.Video == nil || e.Video.Author != "Enriched Author" || e.Video.ChannelID != uploader) {
+					t.Errorf("Title = %q, Video = %+v; want the entry refreshed and its Video to name the uploader", e.Title, e.Video)
 				}
 			}
 		})
+	}
+}
+
+// YouTube can put the page's player response behind a bot check and serve the
+// rest, as it does to an address that has read a few hundred. What the page
+// still states is read against the video /player named; whether that one is
+// listed is not stated, so it stays unknown rather than public.
+func TestInfoFullMetadata_PageBehindABotCheck(t *testing.T) {
+	const walled = `<script>var ytInitialPlayerResponse = {"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to confirm you\u2019re not a bot"}};</script>` +
+		`<script>var ytInitialData = {"contents":{"twoColumnWatchNextResults":{"results":{"results":{"contents":[{"videoSecondaryInfoRenderer":{"owner":{"videoOwnerRenderer":` +
+		`{"title":{"runs":[{"text":"Artist A","navigationEndpoint":{"browseEndpoint":{"browseId":"UCbbbbbbbbbbbbbbbbbbbbbb"}}}]}}}}}]}}}}};</script>`
+	c := enrichClient(t, &enrichWorld{watchPage: walled})
+	v, err := c.Info(context.Background(), "aaaaaaaaaaa", InfoBasic, WithFullMetadata())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (Credit{Author: "Artist A", ChannelID: "UCbbbbbbbbbbbbbbbbbbbbbb"}); v.Credit != want {
+		t.Errorf("Credit = %+v, want %+v", v.Credit, want)
+	}
+	if v.Availability != AvailabilityUnknown {
+		t.Errorf("Availability = %v, want unknown: the page did not say", v.Availability)
+	}
+}
+
+// Enrichment escapes the throttle by retiring its identity, and never asks a
+// player context: that plays a page in the sidecar's browser, once for every
+// entry the throttle refuses.
+func TestEnumerateEnrich_AsksNoPlayerContext(t *testing.T) {
+	asked := 0
+	w := &enrichWorld{verdicts: map[string]string{"aaaaaaaaaaa": enrichThrottleJSON}}
+	c := enrichClient(t, w, func(o *Options) {
+		o.POTokenProvider = potoken.ProviderFunc(func(context.Context, potoken.Request) (potoken.Response, error) {
+			return potoken.Response{Token: "t"}, nil
+		})
+		o.PlayerContextProvider = potoken.PlayerContextProviderFunc(func(context.Context, string) (potoken.PlayerContext, error) {
+			asked++
+			return potoken.PlayerContext{}, errors.New("unused")
+		})
+		o.Concurrency.Downloads = 1
+	})
+	pl, err := c.Enumerate(context.Background(), enrichPlaylistURL, EnumerateOptions{Enrich: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pl.Errors) != 1 || !errors.Is(pl.Errors[0], ErrVideoUnavailable) {
+		t.Errorf("Errors = %v, want the one refused entry's", pl.Errors)
+	}
+	if asked != 0 {
+		t.Errorf("player contexts asked for = %d, want none", asked)
 	}
 }

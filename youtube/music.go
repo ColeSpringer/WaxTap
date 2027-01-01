@@ -15,9 +15,12 @@ type Music struct {
 	// Title is the recording's title. An Art Track's is its video's, whole
 	// where YouTube cut the video's at 100 characters; a Music card's can be
 	// shorter than the video's, which may add a featured credit or a version.
-	Title   string
-	Artists []string // credited artists in the order stated; never empty
-	Album   string   // the release it is on, or "" when none is stated
+	Title string
+	// Artists are the credited artists in the order stated, never empty. A Music
+	// card states one line, kept whole as one element: several artists are joined
+	// in it, in the request's language ("A and B", "A und B").
+	Artists []string
+	Album   string // the release it is on, or "" when none is stated
 	// ReleaseDate is the stated release date, at midnight UTC. It is zero when
 	// none is stated, which is every Music read from the watch page and an Art
 	// Track whose description has no "Released on:" line.
@@ -34,13 +37,15 @@ type MusicSource uint8
 
 const (
 	// MusicFromDescription marks an Art Track's generated description: the
-	// label's own metadata for this upload, and the only source of several
-	// artists, a release date, and a copyright line. Every client carries it.
+	// label's own metadata for this upload, and the only source of artists
+	// named one by one, a release date, and a copyright line. Every client
+	// carries it.
 	MusicFromDescription MusicSource = iota + 1
 	// MusicFromWatchPage marks the watch page's Music card, YouTube's match of
-	// the audio to a song. It names one artist and no date, it exists only
-	// where a watch-page pass ran, and the song it names can be a shorter
-	// title than the video's (the card drops a featured credit or a version).
+	// the audio to a song. It has one line for the artists (see Music.Artists)
+	// and no date, it exists only where a watch-page pass ran, and the song it
+	// names can be a shorter title than the video's (the card drops a featured
+	// credit or a version).
 	MusicFromWatchPage
 )
 
@@ -220,12 +225,13 @@ type musicCard struct {
 	song, artist, album string
 }
 
-// cardShelf is one shelf of cards under the description. The Music shelf is
-// told from the others (people, places, products) by the icon on its footer
-// button, which unlike its "Music" heading does not follow the host language.
+// cardShelf is one shelf of cards under the description. A places shelf has the
+// Music shelf's card type, with a place's name, kind, and rating in a song's
+// fields, so the shelf is told by its cards' image style (see isMusic).
 type cardShelf struct {
 	Cards []struct {
-		VideoAttributeViewModel *struct {
+		VideoAttributeViewModel struct {
+			ImageStyle        string `json:"imageStyle"`
 			Title             string `json:"title"`    // the song
 			Subtitle          string `json:"subtitle"` // its artist
 			SecondarySubtitle struct {
@@ -233,11 +239,12 @@ type cardShelf struct {
 			} `json:"secondarySubtitle"`
 		} `json:"videoAttributeViewModel"`
 	} `json:"cards"`
-	FooterButton struct {
-		ButtonViewModel struct {
-			IconName string `json:"iconName"`
-		} `json:"buttonViewModel"`
-	} `json:"footerButton"`
+}
+
+// isMusic reports whether the shelf is the Music one: its cards show square
+// release art.
+func (s *cardShelf) isMusic() bool {
+	return len(s.Cards) > 0 && s.Cards[0].VideoAttributeViewModel.ImageStyle == songImageStyle
 }
 
 // descriptionSection is one section of the description in its list layout.
@@ -331,7 +338,7 @@ type viewText struct {
 // description. None of them follows the host language, which the labels
 // beside them ("Music", "1 song", "Album") do.
 const (
-	musicShelfIcon = "MUSIC"                                // the Music shelf's footer button
+	songImageStyle = "VIDEO_ATTRIBUTE_IMAGE_STYLE_SQUARE"   // a card of the Music shelf
 	musicRowIcon   = "YTICON_OUTLINE_MUSIC_VIDEO_S24"       // the details list's Music row
 	songRowType    = "LIST_ITEM_IMAGE_ACCESSORY_TYPE_ASSET" // a song's row in that row's sheet
 	albumCardID    = "music_album_hero_card"                // the album card
@@ -349,10 +356,10 @@ const (
 func (sd *structuredDescription) musicCard() (card musicCard, ok bool) {
 	for _, it := range sd.Items {
 		shelf := it.HorizontalCardListRenderer
-		if shelf == nil || shelf.FooterButton.ButtonViewModel.IconName != musicShelfIcon {
+		if shelf == nil || !shelf.isMusic() {
 			continue
 		}
-		if len(shelf.Cards) != 1 || shelf.Cards[0].VideoAttributeViewModel == nil {
+		if len(shelf.Cards) != 1 {
 			return musicCard{}, false
 		}
 		vm := shelf.Cards[0].VideoAttributeViewModel
@@ -443,15 +450,18 @@ func (c *albumCard) rows() (album, artist string) {
 const contentIDAlbum = "YouTube Content ID"
 
 // music returns the card as the Music of the video titled title on the
-// channel named author, or nil when the two do not bear it out.
+// channel named author, or nil when they do not bear it out. credit is the name
+// of the channel YouTube credits where that is another one, else "".
 //
 // The card says a song is in the video, which is weaker than saying the video
 // is that song: on real pages it has named the karaoke backing a cover was
 // sung over, and an unrelated compilation on a lyric video. So it counts only
 // when the video's title names the song, and when the artist is the channel's
-// own or is named in the title too. Both tests compare whole words, so a
+// own, is named in the title too, or is the credited one. A card of several
+// artists joins them in the host language ("A und B"), so its line has only to
+// name the credited channel among them. Every test compares whole words, so a
 // short name is not found inside a longer one.
-func (c musicCard) music(title, author string) *Music {
+func (c musicCard) music(title, author, credit string) *Music {
 	song, artist := words(c.song), words(c.artist)
 	if len(song) == 0 || len(artist) == 0 {
 		return nil
@@ -460,7 +470,7 @@ func (c musicCard) music(title, author string) *Music {
 	if !hasWords(titleWords, song) {
 		return nil
 	}
-	if !hasWords(titleWords, artist) && !channelOf(author, artist) {
+	if !hasWords(titleWords, artist) && !channelOf(author, artist) && !hasWords(artist, words(credit)) {
 		return nil
 	}
 	m := &Music{

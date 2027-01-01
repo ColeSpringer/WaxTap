@@ -98,6 +98,17 @@ func TestInfoHumanPrintsNoTrackLinesWithoutMusic(t *testing.T) {
 	}
 }
 
+func TestInfoHumanShowsTheCreditBesideTheUploader(t *testing.T) {
+	v := &waxtap.Video{ID: "dummyVideo0", Title: "Night Drive", Author: "SmallArtistVEVO"}
+	if got := infoHuman(t, v); strings.Contains(got, "Credit:") {
+		t.Errorf("a video with no credit must print no Credit line:\n%s", got)
+	}
+	v.Credit = waxtap.Credit{Author: "Small Artist", ChannelID: "UCartist"}
+	if got, want := infoHuman(t, v), "Author:    SmallArtistVEVO\nCredit:    Small Artist\n"; !strings.Contains(got, want) {
+		t.Errorf("missing %q in:\n%s", want, got)
+	}
+}
+
 func infoJSON(t *testing.T, v *waxtap.Video) map[string]any {
 	t.Helper()
 	var out bytes.Buffer
@@ -150,31 +161,33 @@ func TestInfoJSONMusic(t *testing.T) {
 	})
 }
 
-func TestWriteInfoSidecarMusic(t *testing.T) {
-	read := func(t *testing.T, md *waxtap.VideoMetadata) map[string]any {
-		t.Helper()
-		out := filepath.Join(t.TempDir(), "track.webm")
-		if err := writeInfoSidecar(out, &waxtap.Result{VideoID: "dummyVideo0", Metadata: md}); err != nil {
-			t.Fatalf("writeInfoSidecar: %v", err)
-		}
-		b, err := os.ReadFile(out + ".info.json")
-		if err != nil {
-			t.Fatal(err)
-		}
-		var doc map[string]any
-		if err := json.Unmarshal(b, &doc); err != nil {
-			t.Fatalf("invalid JSON: %v", err)
-		}
-		return doc
+// sidecarJSON writes the .info.json of a download with metadata md and reads it
+// back.
+func sidecarJSON(t *testing.T, md *waxtap.VideoMetadata) map[string]any {
+	t.Helper()
+	out := filepath.Join(t.TempDir(), "track.webm")
+	if err := writeInfoSidecar(out, &waxtap.Result{VideoID: "dummyVideo0", Metadata: md}); err != nil {
+		t.Fatalf("writeInfoSidecar: %v", err)
 	}
+	b, err := os.ReadFile(out + ".info.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	return doc
+}
 
-	doc := read(t, &waxtap.VideoMetadata{Author: "Small Artist - Topic", Music: artTrackMusic()})
+func TestWriteInfoSidecarMusic(t *testing.T) {
+	doc := sidecarJSON(t, &waxtap.VideoMetadata{Author: "Small Artist - Topic", Music: artTrackMusic()})
 	music, _ := doc["music"].(map[string]any)
 	if music["album"] != "Night Drive EP" || music["releaseDate"] != "2019-03-13" || music["source"] != "description" {
 		t.Errorf("music = %v, want the Art Track's album, release date and source", doc["music"])
 	}
 
-	if doc := read(t, &waxtap.VideoMetadata{Author: "Some Channel"}); doc["music"] != nil {
+	if doc := sidecarJSON(t, &waxtap.VideoMetadata{Author: "Some Channel"}); doc["music"] != nil {
 		t.Errorf("music = %v, want the key omitted for a video that states no track", doc["music"])
 	}
 }

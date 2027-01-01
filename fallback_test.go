@@ -504,6 +504,15 @@ func TestPreferContextVerdict(t *testing.T) {
 	if got := preferContextVerdict(context.DeadlineExceeded, verdict); !errors.Is(got, ErrVideoRestricted) {
 		t.Errorf("verdict must outrank an expired sub-budget, got %v", got)
 	}
+	// A bot check refuses the client that asked, so what the context says of the
+	// video outranks it. Two bot checks say the same, and the chain's stands.
+	botCheck := youtube.ClassifyPlayability("LOGIN_REQUIRED", "Sign in to confirm you're not a bot")
+	if got := preferContextVerdict(botCheck, verdict); !errors.Is(got, ErrVideoRestricted) {
+		t.Errorf("a verdict on the video must outrank a bot check, got %v", got)
+	}
+	if got := preferContextVerdict(botCheck, &ProviderError{Endpoint: "player-context", Cause: botCheck}); got != error(botCheck) {
+		t.Errorf("two bot checks: got %v, want the chain's", got)
+	}
 	plain := &ProviderError{Endpoint: "player-context", Cause: &SidecarResponseError{StatusCode: 502}}
 	if got := preferContextVerdict(errors.New("chain"), plain); got.Error() != "chain" {
 		t.Error("a non-verdict context failure leaves the chain error alone")
